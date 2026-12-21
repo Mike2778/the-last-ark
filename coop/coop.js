@@ -89,7 +89,7 @@ function connect(firstMessage) {
   };
 }
 function setSurvivalDisabled(disabled) {
-  ['buildBtn','researchBtn','exploreBtn','arkBtn','loadShedBtn','harvestBtn']
+  ['buildBtn','researchBtn','exploreBtn','arkBtn','loadShedBtn','harvestBtn','repairFaultBtn']
     .forEach(function (id) { var el = $(id); if (el) el.disabled = disabled; });
 }
 function fillSelect(id, items, done) {
@@ -101,6 +101,29 @@ function fillSelect(id, items, done) {
       (done && done[it.id] ? ' ✓' : '') + (cost ? '（' + cost + '）' : '') + '</option>';
   }).join('');
   if (cur) el.value = cur;
+}
+/* Fault-repair picker (Demo 1.3 review fix): options come from the
+   server state (game.faults) + catalog names/cost; the client only
+   sends the repair-fault intent, the server charges and settles. */
+function fillFaults(s, playing) {
+  var el = $('faultSel'), btn = $('repairFaultBtn');
+  if (!el || !btn) return;
+  var names = {};
+  ((s.catalog && s.catalog.buildings) || []).forEach(function (b) { names[b.id] = b.name; });
+  var cost = (s.catalog && s.catalog.crisis && s.catalog.crisis.faultRepairCost) || { scrap: 50 };
+  var costText = Object.keys(cost).map(function (k) { return k + ' ' + cost[k]; }).join('/');
+  var faulted = Object.keys(s.game.faults || {}).filter(function (id) {
+    return s.game.faults[id] > 0;
+  });
+  var cur = el.value;
+  el.innerHTML = faulted.length
+    ? faulted.map(function (id) {
+        return '<option value="' + id + '">' + (names[id] || id) +
+          ' ×' + s.game.faults[id] + ' 故障（维修 ' + costText + '）</option>';
+      }).join('')
+    : '<option value="">无故障设施</option>';
+  if (cur && faulted.indexOf(cur) >= 0) el.value = cur;
+  btn.disabled = !playing || !faulted.length;
 }
 function render() {
   var s = roomState; if (!s) return;
@@ -131,6 +154,7 @@ function render() {
     fillSelect('zoneSel', s.catalog.zones, s.game.explored);
     fillSelect('arkSel', s.catalog.arkStages, s.game.ark);
   }
+  fillFaults(s, playing);
   $('crises').textContent = (s.crises && s.crises.length)
     ? '⚠️ ' + s.crises.map(function (c) { return c.text; }).join('；') : '';
   if (s.game.lastEvent) {
@@ -163,6 +187,10 @@ $('exploreBtn').onclick = function () { sendAction('explore', { zoneId: $('zoneS
 $('arkBtn').onclick = function () { sendAction('repairArk', { stageId: $('arkSel').value }); };
 $('loadShedBtn').onclick = function () { sendAction('crisisAction', { crisisId: 'load-shed' }); };
 $('harvestBtn').onclick = function () { sendAction('crisisAction', { crisisId: 'emergency-harvest' }); };
+$('repairFaultBtn').onclick = function () {
+  var buildingId = $('faultSel').value;
+  if (buildingId) sendAction('crisisAction', { crisisId: 'repair-fault', buildingId: buildingId });
+};
 $('copyCode').onclick = function () {
   if (navigator.clipboard) navigator.clipboard.writeText($('roomCode').textContent);
 };

@@ -90,4 +90,120 @@ assert.strictEqual(resumed.duplicate, false);
 assert.strictEqual(resumed.result.ok, true);
 ok('paused rejection does not consume actionId; retry settles once');
 
+/* ---- PR #7 review additions: ark success, harvest, fault repair ---- */
+const Core = require('../src/game-core.js');
+// Freeze quest rewards so exact cost assertions below are stable.
+Core.QUESTS.forEach((q) => { room.game.questsDone[q.id] = true; });
+assert.strictEqual(pub.catalog.crisis.faultRepairCost.scrap, 50);
+ok('catalog exposes fault-repair cost for the client UI');
+
+// Ark stage success: exact deduction, then repaired + duplicate guards
+room.game.explored.reactor = 1;
+room.game.tech.energy2 = true;
+room.game.resources = { scrap: 40000, food: 500, data: 20000 };
+const ark1 = act(A, 'repairArk', { stageId: 'power' }, 'ark-power-a1');
+assert.strictEqual(ark1.result.ok, true);
+assert.strictEqual(room.game.ark.power, true);
+assert.strictEqual(room.game.resources.scrap, 40000 - 8400);
+assert.strictEqual(room.game.resources.data, 20000 - 3600);
+const ark2 = act(B, 'repairArk', { stageId: 'power' }, 'ark-power-b1');
+assert.strictEqual(ark2.result.ok, false);
+assert.strictEqual(ark2.result.reason, 'repaired');
+assert.strictEqual(room.game.resources.scrap, 40000 - 8400);
+const arkDup = act(A, 'repairArk', { stageId: 'power' }, 'ark-power-a1');
+assert.strictEqual(arkDup.duplicate, true);
+assert.strictEqual(room.game.resources.scrap, 40000 - 8400);
+ok('ark stage repair succeeds once, exact cost, repeat/duplicate no charge');
+
+// Both players repair the next stage "simultaneously": settle once
+room.game.explored.bridge = 1; room.game.explored.comms = 1;
+room.game.tech.industrial2 = true;
+const navA = act(A, 'repairArk', { stageId: 'navigation' }, 'ark-nav-a1');
+const navB = act(B, 'repairArk', { stageId: 'navigation' }, 'ark-nav-b1');
+assert.strictEqual(navA.result.ok, true);
+assert.strictEqual(navB.result.ok, false);
+assert.strictEqual(room.game.resources.scrap, 40000 - 8400 - 16800);
+assert.strictEqual(room.game.resources.data, 20000 - 3600 - 7200);
+ok('concurrent ark repair by both players charges exactly once');
+
+// Emergency harvest success: energy deducted, food gained, cooldown set
+room.game.buildings.farm = 1;
+room.game.energy.stored = 80;
+room.game.crises.harvestReadyAt = 0;
+const foodBefore = room.game.resources.food;
+const h1 = act(A, 'crisisAction', { crisisId: 'emergency-harvest' }, 'harvest-a1');
+assert.strictEqual(h1.result.ok, true);
+assert.strictEqual(room.game.resources.food, foodBefore + 120);
+assert.strictEqual(room.game.energy.stored, 30);
+const h2 = act(B, 'crisisAction', { crisisId: 'emergency-harvest' }, 'harvest-b1');
+assert.strictEqual(h2.result.ok, false);
+assert.strictEqual(h2.result.reason, 'cooldown');
+assert.strictEqual(room.game.resources.food, foodBefore + 120);
+const hDup = act(A, 'crisisAction', { crisisId: 'emergency-harvest' }, 'harvest-a1');
+assert.strictEqual(hDup.duplicate, true);
+assert.strictEqual(room.game.resources.food, foodBefore + 120);
+ok('emergency harvest settles once, partner blocked by cooldown, dup ignored');
+
+// After cooldown the partner can harvest; low stored energy is refused
+room.game.playTimeSec += 301;
+room.game.energy.stored = 80;
+const h3 = act(B, 'crisisAction', { crisisId: 'emergency-harvest' }, 'harvest-b2');
+assert.strictEqual(h3.result.ok, true);
+assert.strictEqual(room.game.resources.food, foodBefore + 240);
+room.game.playTimeSec += 301;
+room.game.energy.stored = 10;
+const h4 = act(A, 'crisisAction', { crisisId: 'emergency-harvest' }, 'harvest-a2');
+assert.strictEqual(h4.result.ok, false);
+assert.strictEqual(h4.result.reason, 'unaffordable');
+assert.strictEqual(room.game.resources.food, foodBefore + 240);
+ok('harvest recovers after cooldown; insufficient stored energy refused');
+
+// Fault repair success: exact scrap cost, fault cleared
+room.game.buildings.miner = 2;
+room.game.faults.miner = 1;
+const scrap0 = room.game.resources.scrap;
+const f1 = act(A, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'miner' }, 'fault-a1');
+assert.strictEqual(f1.result.ok, true);
+assert.strictEqual(room.game.faults.miner, 0);
+assert.strictEqual(room.game.resources.scrap, scrap0 - 50);
+ok('fault repair succeeds, clears fault, charges 50 scrap once');
+
+// No fault / unknown building: refused, no charge
+const f2 = act(B, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'miner' }, 'fault-b1');
+assert.strictEqual(f2.result.ok, false);
+const f3 = act(B, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'nope' }, 'fault-b2');
+assert.strictEqual(f3.result.ok, false);
+assert.strictEqual(room.game.resources.scrap, scrap0 - 50);
+ok('repair with no fault / unknown building refused without charge');
+
+// Insufficient scrap: refused, fault remains
+room.game.faults.lab = 1;
+room.game.resources.scrap = 10;
+const f4 = act(A, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'lab' }, 'fault-a2');
+assert.strictEqual(f4.result.ok, false);
+assert.strictEqual(room.game.faults.lab, 1);
+assert.strictEqual(room.game.resources.scrap, 10);
+room.game.resources.scrap = scrap0 - 50;
+ok('fault repair refused when scrap insufficient, fault remains');
+
+// Duplicate actionId replay does not re-charge
+room.game.faults.solar = 1;
+const f5 = act(A, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'solar' }, 'fault-dup1');
+assert.strictEqual(f5.result.ok, true);
+const f5dup = act(A, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'solar' }, 'fault-dup1');
+assert.strictEqual(f5dup.duplicate, true);
+assert.strictEqual(room.game.resources.scrap, scrap0 - 100);
+ok('duplicate fault-repair actionId does not re-charge');
+
+// Both players repair the same fault: exactly one settles, one charge.
+// Same actionId from both players is player-scoped, not a duplicate.
+const f6a = act(A, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'lab' }, 'fault-shared');
+const f6b = act(B, 'crisisAction', { crisisId: 'repair-fault', buildingId: 'lab' }, 'fault-shared');
+assert.strictEqual(f6a.result.ok, true);
+assert.strictEqual(f6b.duplicate, false);
+assert.strictEqual(f6b.result.ok, false);
+assert.strictEqual(room.game.faults.lab, 0);
+assert.strictEqual(room.game.resources.scrap, scrap0 - 150);
+ok('both players repairing same fault: one settle, one charge, shared id ok');
+
 console.log('\n' + passed + ' tests passed');

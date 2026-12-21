@@ -102,6 +102,12 @@ const CATALOG = {
   techs: Core.TECHS.map((t) => ({ id: t.id, name: t.name || t.id, cost: t.cost })),
   zones: Core.ZONES.map((z) => ({ id: z.id, name: z.name || z.id, cost: z.cost })),
   arkStages: Core.ARK_STAGES.map((a) => ({ id: a.id, name: a.name || a.id, cost: a.cost })),
+  // Crisis action costs for client labels (repair-fault UI); the
+  // core still validates and charges authoritatively.
+  crisis: {
+    faultRepairCost: (Core.BALANCE.crisis || {}).faultRepairCost || { scrap: 50 },
+    emergencyHarvest: (Core.BALANCE.crisis || {}).emergencyHarvest || null,
+  },
 };
 
 /* Enabled actions run through the authoritative core. Every handler
