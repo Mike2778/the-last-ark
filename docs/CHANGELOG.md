@@ -1,5 +1,17 @@
 # 版本记录
 
+## 双人合作第一阶段 — 2026-12-21（分支 coop-phase1，待审查）
+- 服务器权威联机：Node 零依赖 HTTP+WebSocket（自实现 RFC6455）、
+  房间邀请码（8 位 crypto 随机）、最多 2 人、双方准备开始
+- 身份：服务器发 token（只存哈希），断线重连恢复座位；
+  任一人离线共享世界暂停，playTime 冻结
+- 并发/幂等：房间串行队列 + actionId 去重，重复请求不重复扣费；
+  客户端只能发意图，服务器用同一 game-core 校验
+- 持久化：node:sqlite（旧 Node 降级 JSON），接口预留 PostgreSQL；
+  第二阶段接口（explore/research/story/crisis/ark）为显式 stub
+- 单人模式未改动；联机测试 15 项 + 全量回归见
+  docs/coop-phase1-test-report.md；真两台设备未测试
+
 ## Demo 0.7 — 2026-12-21
 - 建立长期工作区与目录结构（src/assets/docs/tests/build）
 - 核心逻辑 `src/game-core.js`：资源生产、能源、探索、任务、存档（含离线收益）

@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node tests/run-all.js",
     "build:balance": "node scripts/build-balance.js",
-    "build:demo": "node scripts/build-demo.js"
+    "build:demo": "node scripts/build-demo.js",
+    "coop": "node server/server.js"
   }
 }
