@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>最后的方舟 · 双人合作</title>
+<link rel="stylesheet" href="coop.css"></head>
+<body>
+<header><h1>🚀 最后的方舟</h1><p>双人合作 · 第一阶段（房间联机）</p></header>
+
+<section id="lobby">
+  <label>昵称 <input id="nickname" maxlength="16" placeholder="幸存者"></label>
+  <button id="create">创建房间</button>
+  <div class="row">
+    <input id="code" maxlength="8" placeholder="邀请码" autocapitalize="characters">
+    <button id="join">加入房间</button>
+  </div>
+  <button id="reconnect" hidden>重连上次房间</button>
+  <p id="lobbyMsg" role="status"></p>
+</section>
+
+<section id="room" hidden>
+  <p>邀请码 <b id="roomCode"></b> <button id="copyCode">复制</button></p>
+  <p id="status"></p>
+  <ul id="players"></ul>
+  <button id="ready">准备</button>
+  <div id="world" hidden>
+    <p id="resources"></p>
+    <button id="scavenge">⛏️ 搜刮废料（共享）</button>
+    <button id="buildSolar">☀️ 建太阳能板（共享）</button>
+    <p id="worldMsg" role="status"></p>
+  </div>
+  <button id="leave">离开</button>
+  <button id="closeRoom" hidden>关闭房间（房主）</button>
+</section>
+<script src="coop.js"></script>
+</body></html>
