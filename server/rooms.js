@@ -21,6 +21,7 @@
 const crypto = require('node:crypto');
 const Core = require('../src/game-core.js');
 const Scene = require('./scene.js');
+const World = require('./world-core.js');
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 const CODE_LEN = 8; // 31^8 ≈ 8.5e11, plus join rate-limiting in server.js
@@ -56,6 +57,11 @@ class Room {
     this.players.forEach((p, i) => { p.online = false; p.ready = this.status === 'lobby' ? !!p.ready : true;
       p.pos = Scene.cleanPos(p.pos, i); p.lastMoveAt = 0; });
     this.game = (saved && saved.game) || Core.newState();
+    // Demo 1.4-A world skeleton (§4.7: legacy rooms keep identity,
+    // world resets with notice; incremental resources never convert)
+    this.world = World.loadWorld(saved && saved.world);
+    this.players.forEach((p) => World.ensurePlayer(this.world, p.id));
+    this.lastWorldSnapshotAt = 0;
     this.seq = (saved && saved.seq) || 0;
     this.processed = new Map((saved && saved.processed) || []); // playerId:actionId -> result
     this.queue = Promise.resolve();
@@ -69,7 +75,7 @@ class Room {
         ready: p.ready, lastSeen: p.lastSeen,
         pos: { x: p.pos.x, y: p.pos.y, dir: p.pos.dir },
       })),
-      game: this.game, seq: this.seq,
+      game: this.game, world: this.world, seq: this.seq,
       processed: Array.from(this.processed.entries()).slice(-ACTION_ID_KEEP),
     };
   }
@@ -81,6 +87,7 @@ class Room {
         slot: i, x: p.pos.x, y: p.pos.y, dir: p.pos.dir, moving: !!p.pos.moving,
       })),
       game: this.game,
+      world: World.publicWorld(this.world),
       catalog: CATALOG,
       crises: Core.crisisStatus(this.game),
     };
@@ -197,6 +204,7 @@ class RoomManager {
       pos: Scene.spawnFor(room.players.length), lastMoveAt: 0,
     };
     room.players.push(player);
+    World.ensurePlayer(room.world, player.id);
     return { ...player, token }; // token returned once, never stored raw
   }
   joinRoom(code, nickname) {
@@ -257,9 +265,35 @@ class RoomManager {
         Core.tick(room.game, dtSec);
         Core.claimQuests(room.game);
         room.seq++;
-        this.persist(room);
+        // §4.2 tick/persistence separation: no sync write per tick;
+        // persisted on actions, status change, disconnect and the
+        // 15s world snapshot (worldTickAll).
         changed.push(room);
       }
+    }
+    return changed;
+  }
+  /* Demo 1.4-A world tick at 10Hz (server timer). Advances only
+     while playing + both online (disconnect freezes the world).
+     Returns rooms whose world changed (for incremental broadcast)
+     plus critical events; persists ONLY on critical events
+     (discovery/checkpoint) or the 15s snapshot, never per tick. */
+  worldTickAll(dtSec, now) {
+    now = now || Date.now();
+    const changed = [];
+    for (const room of this.rooms.values()) {
+      if (room.status !== 'playing' || !room.bothOnline()) continue;
+      const events = World.tick(room.world, dtSec,
+        room.players.map((p) => ({ id: p.id, x: p.pos.x, y: p.pos.y,
+          online: !!p.online })));
+      let persisted = false;
+      if (events.length) { this.persist(room); persisted = true; }
+      if (now - room.lastWorldSnapshotAt >= World.SNAPSHOT_INTERVAL_MS) {
+        room.lastWorldSnapshotAt = now;
+        World.snapshot(room.world); // seq + boundary, same instant
+        if (!persisted) this.persist(room);
+      }
+      changed.push({ room, events });
     }
     return changed;
   }

@@ -56,6 +56,13 @@ function connect(firstMessage) {
     } else if (m.type === 'state') {
       roomState = m.state; render();
       if (window.ArkScene) ArkScene.onState(m.state);
+    } else if (m.type === 'world') {
+      if (window.ArkScene) ArkScene.onWorld(m.world);
+      if (m.world && m.world.notice) $('worldMsg').textContent = '🌲 ' + m.world.notice;
+      (m.events || []).forEach(function (e) {
+        if (e.type === 'discovered') $('interactMsg').textContent = '🗺️ 发现新标记';
+        if (e.type === 'checkpoint') $('interactMsg').textContent = '✚ 检查点已激活';
+      });
     } else if (m.type === 'positions') {
       if (window.ArkScene) ArkScene.onPositions(m.players);
     } else if (m.type === 'interactResult') {

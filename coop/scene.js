@@ -7,7 +7,8 @@
    shared collision map and reconciled to the server; the partner
    avatar is interpolated between server position broadcasts. */
 (function () {
-  var Map = window.ArkSceneMap;
+  var Map = window.ArkWorldMap || window.ArkSceneMap;
+  var worldState = null;
   var canvas, ctx, sendFn = null, getMyId = null, onInteract = null;
   var players = {};       // id -> render state {x,y,tx,ty,dir,moving,online,slot,nickname}
   var keys = {}, joy = { active: false, dx: 0, dy: 0 };
@@ -265,19 +266,23 @@
       if (Math.abs(p.tx - p.x) < 0.4) p.x = p.tx;
       if (Math.abs(p.ty - p.y) < 0.4) p.y = p.ty;
     });
-    var camX = 0, camY = 0;
-    if (me) {
-      camX = Math.max(0, Math.min(Map.PIXEL_W - VIEW_W, me.x - VIEW_W / 2));
-      camY = Math.max(0, Math.min(Map.PIXEL_H - VIEW_H, me.y - VIEW_H / 2));
-    }
+    // Independent Dual-Device Camera: this device's camera follows
+    // ONLY its own avatar; the partner never moves this view.
+    var cam = window.ArkWorldRender
+      ? ArkWorldRender.cameraFor(me, VIEW_W, VIEW_H, Map) : { x: 0, y: 0 };
+    var camX = cam.x, camY = cam.y;
     ctx.imageSmoothingEnabled = false;
     px(0, 0, VIEW_W, VIEW_H, '#241a26');
     drawTerrain(camX, camY, t);
+    if (window.ArkWorldRender) {
+      ArkWorldRender.drawWorld(ctx, cam, VIEW_W, VIEW_H, Map, worldState, t);
+    }
     var near = nearFacility();
     Map.FACILITIES.forEach(function (f) {
       drawFacility(f, camX, camY, t, near && near.id === f.id);
     });
-    Map.OBSTACLES.forEach(function (o) {
+    Map.OBSTACLES.filter(function (o) { return o.tx < 27 && o.ty < 19; })
+      .forEach(function (o) { // forest trees drawn by world-render
       var x = o.tx * 32 - camX, y = o.ty * 32 - camY;
       ctx.fillStyle = '#6b5663';
       ctx.beginPath(); ctx.ellipse(x + 16, y + 20, 13, 10, 0, Math.PI, 0); ctx.fill();
@@ -286,6 +291,12 @@
     Object.keys(players).map(function (id) { return players[id]; })
       .sort(function (a, b) { return a.y - b.y; })
       .forEach(function (p) { drawPlayer(p, camX, camY, t); });
+    if (window.ArkWorldRender && me) {
+      var partner = Object.keys(players).map(function (id) { return players[id]; })
+        .filter(function (p) { return p !== me; })[0];
+      ArkWorldRender.drawTeammateArrow(ctx,
+        ArkWorldRender.teammateArrow(me, partner, VIEW_W, VIEW_H));
+    }
     var prompt = document.getElementById('scenePrompt');
     if (prompt) {
       prompt.textContent = !connected ? '🔌 连接已断开 — 重连后恢复服务器位置'
@@ -380,8 +391,15 @@
         clearInput(); // status change: drop held keys/joystick
       }
       syncPlayers(state.players);
+      if (state.world) worldState = state.world;
     },
     onPositions: function (list) { syncPlayers(list); },
+    onWorld: function (world) { worldState = world; },
+    _camera: function () {
+      return window.ArkWorldRender
+        ? ArkWorldRender.cameraFor(myPlayer(), VIEW_W, VIEW_H, Map)
+        : { x: 0, y: 0 };
+    },
     onConnect: function () { connected = true; clearInput(); },
     onDisconnect: function () {
       connected = false;

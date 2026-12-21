@@ -22,6 +22,8 @@ const STATIC = {
   '/coop.css': ['coop/coop.css', 'text/css; charset=utf-8'],
   '/scene-map.js': ['coop/scene-map.js', 'text/javascript; charset=utf-8'],
   '/scene.js': ['coop/scene.js', 'text/javascript; charset=utf-8'],
+  '/world-map.js': ['server/world-map.js', 'text/javascript; charset=utf-8'],
+  '/world-render.js': ['coop/world-render.js', 'text/javascript; charset=utf-8'],
   '/healthz': null,
 };
 
@@ -302,6 +304,16 @@ function createServer(opts) {
   const tickTimer = setInterval(() => {
     for (const room of manager.tickAll(1)) broadcast(room);
   }, 1000);
+  // Demo 1.4-A world tick 10Hz: incremental world broadcast only;
+  // persistence handled inside worldTickAll (critical/15s snapshot).
+  const WorldCore = require('./world-core.js');
+  const worldTimer = setInterval(() => {
+    for (const { room, events } of manager.worldTickAll(0.1)) {
+      const msg = JSON.stringify({ type: 'world',
+        world: WorldCore.publicWorld(room.world), events });
+      for (const conn of room.conns.values()) conn.send(msg);
+    }
+  }, 100);
   const sweepTimer = setInterval(() => {
     manager.sweepExpired();
     joinLimiter.cleanup(); createLimiter.cleanup();
@@ -315,7 +327,7 @@ function createServer(opts) {
     }
   }, 30000);
   server.on('close', () => {
-    clearInterval(tickTimer); clearInterval(sweepTimer); clearInterval(pingTimer);
+    clearInterval(tickTimer); clearInterval(worldTimer); clearInterval(sweepTimer); clearInterval(pingTimer);
     wss.close(); store.close();
   });
   server.arkManager = manager;

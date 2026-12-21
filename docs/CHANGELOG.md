@@ -1,5 +1,14 @@
 # 版本记录
 
+## Demo 1.4-A 世界骨架 — 2026-12-21（demo-1.4-a，待复审）
+- PR #8 计划已批准合并入 demo-1.0.1（merge 6f694a3）；旧分支保留
+- 荧光森林地图 server/world-map.js（48×36，基地西南保留）、
+  世界核心 server/world-core.js（worldSaveVersion=1、检查点/
+  共享发现、10Hz tick、快照边界、旧存档安全重置）
+- 双设备独立摄像机 + 队友方向箭头；tick/持久化分离
+- 测试 18 文件 195 项全绿；双窗口 11/11（非真机）；
+  报告 docs/demo-1.4a-report.md；真双手机/HTTPS-WSS 未测
+
 ## Demo 1.3 PR #7 复审修复 — 2026-12-21（demo-1.3，未合并）
 - 补齐故障维修 UI：故障设施选择器 + 维修按钮（选项/成本来自
   服务器状态与 catalog，无故障/非 playing 禁用，服务器扣费结算）
