@@ -1,4 +1,4 @@
-/* 《最后的方舟》The Last Ark - Demo 1.0 core logic (pure, testable in Node + browser)
+/* 《最后的方舟》The Last Ark - Demo 1.0.1 core logic (pure, testable in Node + browser)
    Systems: pixel-map exploration zones, story chapters with consequential
    choices + logs, 5-stage quest chain with bottom-layer gating, exploration
    random events (injectable RNG), 3-branch tech tree, crises (storm/flare/
@@ -35,7 +35,7 @@
       tech: {}, ark: {}, faults: {}, eventsSeen: {}, crew: 1,
       story: {}, storyFlags: {}, loadShed: false,
       crises: { stormUntil: 0, nextStormAt: CRISIS.stormFirstAtSec || 1200,
-        flareUntil: 0, nextFlareAt: CRISIS.flareFirstAtSec || 2400, log: [] },
+        flareUntil: 0, nextFlareAt: CRISIS.flareFirstAtSec || 2400, harvestReadyAt: 0, log: [] },
       playTimeSec: 0, rngState: 0x9e3779b9, lastEvent: null,
       startedAt: t, lastTick: t, won: false, wonAt: null };
   }
@@ -65,11 +65,12 @@
     }
     for (var b in BUILDINGS) s.buildings[b] = Math.floor(clampNonNeg(raw.buildings[b], 0));
     if (raw.explored && typeof raw.explored === 'object')
-      for (var z in raw.explored) if (raw.explored[z]) s.explored[z] = (typeof raw.explored[z] === 'number') ? Math.floor(raw.explored[z]) : 1;
+      ZONES.forEach(function (z) { if (raw.explored[z.id]) s.explored[z.id] =
+        Math.max(1, Math.floor(clampNonNeg(raw.explored[z.id], 1))); });
     if (raw.exploreCooldownUntil && typeof raw.exploreCooldownUntil === 'object')
       for (var c in raw.exploreCooldownUntil) s.exploreCooldownUntil[c] = num(raw.exploreCooldownUntil[c], 0);
     if (raw.questsDone && typeof raw.questsDone === 'object')
-      for (var q in raw.questsDone) if (raw.questsDone[q]) s.questsDone[q] = true;
+      QUESTS.forEach(function (q) { if (raw.questsDone[q.id]) s.questsDone[q.id] = true; });
     if (raw.tech && typeof raw.tech === 'object')
       TECHS.forEach(function (t2) { if (raw.tech[t2.id]) s.tech[t2.id] = true; });
     if (raw.ark && typeof raw.ark === 'object')
@@ -78,9 +79,12 @@
       for (var f in BUILDINGS) s.faults[f] = Math.min(s.buildings[f], Math.floor(clampNonNeg(raw.faults[f], 0)));
     if (raw.eventsSeen && typeof raw.eventsSeen === 'object')
       for (var e in raw.eventsSeen) if (raw.eventsSeen[e]) s.eventsSeen[e] = true;
-    s.crew = Math.max(1, Math.floor(clampNonNeg(raw.crew, 1)));
+    s.crew = Math.min(10, Math.max(1, Math.floor(clampNonNeg(raw.crew, 1))));
     if (raw.story && typeof raw.story === 'object')
-      STORY.forEach(function (ch) { if (typeof raw.story[ch.id] === 'string') s.story[ch.id] = raw.story[ch.id]; });
+      STORY.forEach(function (ch) {
+        if (ch.choices.some(function (c) { return c.id === raw.story[ch.id]; }))
+          s.story[ch.id] = raw.story[ch.id];
+      });
     if (raw.storyFlags && typeof raw.storyFlags === 'object')
       for (var sf in STORY_MODS) if (raw.storyFlags[sf]) s.storyFlags[sf] = true;
     s.loadShed = !!raw.loadShed;
@@ -89,6 +93,7 @@
       s.crises.nextStormAt = clampNonNeg(raw.crises.nextStormAt, s.crises.nextStormAt);
       s.crises.flareUntil = clampNonNeg(raw.crises.flareUntil, 0);
       s.crises.nextFlareAt = clampNonNeg(raw.crises.nextFlareAt, s.crises.nextFlareAt);
+      s.crises.harvestReadyAt = clampNonNeg(raw.crises.harvestReadyAt, 0);
       if (Array.isArray(raw.crises.log)) s.crises.log = raw.crises.log.slice(-20);
     }
     s.playTimeSec = clampNonNeg(raw.playTimeSec, 0);
@@ -97,6 +102,11 @@
     s.clicks = Math.floor(clampNonNeg(raw.clicks, 0));
     s.startedAt = num(raw.startedAt, t);
     s.lastTick = num(raw.lastTick, t);
+    /* Stored energy can never exceed the real capacity implied by
+       buildings/tech/story (a tampered save must not mint food via
+       emergency harvest). */
+    s.energy.capacity = energyInfo(s).capacity;
+    s.energy.stored = Math.min(s.energy.capacity, s.energy.stored);
     /* Won only if the engine was actually built; a tampered won flag in an
        old save must not mark the game complete (0.9 bypass fix). */
     s.won = s.buildings.engine >= 1;
@@ -179,6 +189,10 @@
   }
   function tick(s, dtSec, rng) {
     if (!(dtSec > 0) || !isFinite(dtSec)) return s;
+    /* A single tick jump (device sleep / background tab) is capped at
+       the same offline limit as save loading, so leaving the tab open
+       cannot bypass the 8h offline cap. */
+    dtSec = Math.min(dtSec, (BALANCE.offlineCapHours || 8) * 3600);
     if (s.won) { s.lastTick += dtSec * 1000; return s; } // post-win: frozen, read-only
     if (!s.energy) s.energy = { stored: 0, capacity: BALANCE.energy.baseCapacity };
     var info = energyInfo(s);
@@ -552,13 +566,23 @@
       return { ok: true, reason: null, loadShed: s.loadShed };
     }
     if (id === 'emergency-harvest') {
-      var cfg = CRISIS.emergencyHarvest || { energyCost: 50, foodGain: 120 };
+      var cfg = CRISIS.emergencyHarvest || { energyCost: 50, foodGain: 120, cooldownSec: 300 };
       if ((s.buildings.farm || 0) < 1) return { ok: false, reason: 'locked' };
-      if (!s.energy || s.energy.stored < cfg.energyCost) return { ok: false, reason: 'unaffordable' };
-      s.energy.stored -= cfg.energyCost;
+      if (!s.crises) s.crises = { stormUntil: 0, nextStormAt: 0, harvestReadyAt: 0, log: [] };
+      /* 1.0.1 fix: cooldown + capacity clamp. Without them, spamming
+         harvest converted a full battery into thousands of food
+         instantly (22 clicks = 2640 food at 1100 capacity), bypassing
+         farm production and every food gate. */
+      if (s.playTimeSec < (s.crises.harvestReadyAt || 0))
+        return { ok: false, reason: 'cooldown',
+          readyInSec: Math.ceil(s.crises.harvestReadyAt - s.playTimeSec) };
+      var stored = Math.min(energyInfo(s).capacity, Math.max(0, (s.energy && s.energy.stored) || 0));
+      if (stored < cfg.energyCost) return { ok: false, reason: 'unaffordable' };
+      s.energy.stored = stored - cfg.energyCost;
       s.resources.food += cfg.foodGain;
+      s.crises.harvestReadyAt = s.playTimeSec + (cfg.cooldownSec || 300);
       logCrisis(s, '紧急采收：耗储能换食物');
-      return { ok: true, reason: null };
+      return { ok: true, reason: null, cooldownSec: cfg.cooldownSec || 300 };
     }
     return { ok: false, reason: 'unknown-action' };
   }
@@ -588,7 +612,7 @@
     return r.ok ? r.state : null;
   }
   return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES,
-    QUESTS: QUESTS, TECHS: TECHS, ARK_STAGES: ARK_STAGES, STORY: STORY, LOGS: LOGS,
+    QUESTS: QUESTS, TECHS: TECHS, ARK_STAGES: ARK_STAGES, STORY: STORY, LOGS: LOGS, STORY_MODS: STORY_MODS,
     newState: newState, nextRandom: nextRandom, techEffects: techEffects,
     effectiveCount: effectiveCount, stormActive: stormActive, flareActive: flareActive,
     radiationActive: radiationActive, storyAvailable: storyAvailable,

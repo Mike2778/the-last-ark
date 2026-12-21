@@ -1785,7 +1785,8 @@
     "radiationFoodFactor": 1.5,
     "emergencyHarvest": {
       "energyCost": 50,
-      "foodGain": 120
+      "foodGain": 120,
+      "cooldownSec": 300
     },
     "loadShed": {
       "consumptionFactor": 0.7,
