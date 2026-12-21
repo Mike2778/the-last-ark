@@ -121,8 +121,74 @@ async function main() {
     assert.strictEqual(s.game.clicks, 1, 'scavenge settled once');
     ok('duplicate actionId after reconnect does not double-settle');
 
+    /* P1 queued-action race (Demo 1.2 review): an action submitted by
+       the OLD socket but still queued behind a blocked room queue
+       when reconnect replaces the socket must never settle. */
+    const room = server.arkManager.rooms.get(ja.code);
+    assert.ok(room, 'room accessible for queue fixture');
+    let current = cur2;
+    {
+      const clicksBefore = room.game.clicks;
+      const scrapBefore2 = room.game.resources.scrap;
+      let release;
+      const blocker = room.enqueue(() => new Promise((r) => { release = r; }));
+      await sleep(80); // blocker is now running, queue held
+      await current.send({ type: 'action', actionId: 'queued-old-01', action: 'scavenge' });
+      await sleep(150); // server received + enqueued behind blocker
+      const next = new Client(port);
+      await next.send({ type: 'reconnect', code: ja.code, playerId: ja.playerId, token: ja.token });
+      await next.waitFor((m) => m.type === 'joined'); // supersedes old socket
+      await sleep(100);
+      release();
+      await blocker;
+      await sleep(350);
+      assert.strictEqual(room.game.clicks, clicksBefore,
+        'queued old-socket action must not settle');
+      assert.ok(room.game.resources.scrap <= scrapBefore2 + 0.01,
+        'no scrap granted/deducted by queued old action');
+      ok('P1: queued old-socket action after reconnect does not settle');
+      // The actionId was not consumed: the live socket may retry it
+      // and it settles exactly once.
+      await next.send({ type: 'action', actionId: 'queued-old-01', action: 'scavenge' });
+      const retry = await next.waitFor((m) => m.type === 'actionResult' &&
+        m.actionId === 'queued-old-01');
+      assert.strictEqual(retry.duplicate, false);
+      assert.strictEqual(room.game.clicks, clicksBefore + 1);
+      ok('P1: same actionId retried on live socket settles exactly once');
+      current = next;
+    }
+    {
+      // Same race through interact (solar scavenge). Fixture: place A
+      // on the solar apron server-side so distance validation passes;
+      // only the superseded check may stop settlement.
+      const me = room.players.find((p) => p.id === ja.playerId);
+      me.pos.x = 240; me.pos.y = 150;
+      const clicksBefore = room.game.clicks;
+      let release;
+      const blocker = room.enqueue(() => new Promise((r) => { release = r; }));
+      await sleep(80);
+      await current.send({ type: 'interact', facilityId: 'solar', actionId: 'queued-old-02' });
+      await sleep(150);
+      const next = new Client(port);
+      await next.send({ type: 'reconnect', code: ja.code, playerId: ja.playerId, token: ja.token });
+      await next.waitFor((m) => m.type === 'joined');
+      await sleep(100);
+      release();
+      await blocker;
+      await sleep(350);
+      assert.strictEqual(room.game.clicks, clicksBefore,
+        'queued old-socket interact must not settle');
+      ok('P1: queued old-socket interact after reconnect does not settle');
+      await next.send({ type: 'interact', facilityId: 'solar', actionId: 'queued-old-02' });
+      const retry = await next.waitFor((m) => m.type === 'interactResult');
+      assert.strictEqual(retry.result.ok, true, JSON.stringify(retry.result));
+      assert.strictEqual(room.game.clicks, clicksBefore + 1);
+      ok('P1: interact retried on live socket settles exactly once');
+      current = next;
+    }
+
     // Genuine disconnect pauses; reconnect resumes.
-    cur2.close();
+    current.close();
     await sleep(300);
     s = await b.latestState();
     assert.strictEqual(s.status, 'paused');

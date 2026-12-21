@@ -2,7 +2,8 @@
 /* 《最后的方舟》coop phase-1 server: HTTP static + WebSocket rooms.
    WebSocket via the `ws` library (npm install first).
    Run: node server/server.js  (PORT, ARK_DB, NODE_ENV,
-   ARK_ALLOWED_ORIGINS, ARK_ALLOW_NO_ORIGIN, ARK_MAX_ROOMS env)
+   ARK_ALLOWED_ORIGINS, ARK_ALLOW_NO_ORIGIN, ARK_MAX_ROOMS,
+   ARK_TRUSTED_PROXIES env)
    Single-player is untouched: this server only serves coop/ + src assets
    read-only and never writes the single-player save. */
 const http = require('node:http');
@@ -12,14 +13,81 @@ const { createWebSocketServer } = require('./ws.js');
 const { RateLimiter } = require('./rate-limit.js');
 const { openStore } = require('./store.js');
 const { RoomManager } = require('./rooms.js');
+const Scene = require('./scene.js');
 
 const ROOT = path.join(__dirname, '..');
 const STATIC = {
   '/': ['coop/index.html', 'text/html; charset=utf-8'],
   '/coop.js': ['coop/coop.js', 'text/javascript; charset=utf-8'],
   '/coop.css': ['coop/coop.css', 'text/css; charset=utf-8'],
+  '/scene-map.js': ['coop/scene-map.js', 'text/javascript; charset=utf-8'],
+  '/scene.js': ['coop/scene.js', 'text/javascript; charset=utf-8'],
   '/healthz': null,
 };
+
+/* ---- Trusted-proxy client IP resolution (Demo 1.2 review, P1) ----
+   Rate limiting keys on the client IP, so X-Forwarded-For is a
+   spoofing vector: it is honoured ONLY when the direct TCP peer is
+   an explicitly configured trusted proxy (ARK_TRUSTED_PROXIES,
+   comma-separated exact IPs or IPv4 CIDRs, e.g.
+   "127.0.0.1,172.16.0.0/12"). There is deliberately no trust-all
+   switch and `*` entries are ignored. Direct deployment (no proxy
+   configured): XFF is ignored, the socket peer is the client.
+   Behind a trusted reverse proxy: walk the XFF chain from the
+   right, skipping trusted hops; the first untrusted hop is the
+   client. A malformed chain falls back to the socket peer. */
+function normalizeIp(ip) {
+  const s = String(ip || '').trim().toLowerCase();
+  return s.startsWith('::ffff:') ? s.slice(7) : s;
+}
+function parseTrustedProxies(value) {
+  const list = Array.isArray(value) ? value : String(value || '').split(',');
+  return list.map((s) => String(s).trim().toLowerCase())
+    .filter((s) => s && s !== '*');
+}
+function ipv4ToInt(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p) || Number(p) > 255) return null;
+    n = n * 256 + Number(p);
+  }
+  return n >>> 0;
+}
+function isIpLike(ip) {
+  return ipv4ToInt(ip) !== null || /^[0-9a-f:]+$/.test(ip) && ip.includes(':');
+}
+function isTrustedProxy(ip, trusted) {
+  const peer = normalizeIp(ip);
+  for (const entry of trusted || []) {
+    if (entry === peer) return true;
+    const slash = entry.indexOf('/');
+    if (slash > 0) {
+      const base = ipv4ToInt(entry.slice(0, slash));
+      const peerInt = ipv4ToInt(peer);
+      const bits = Number(entry.slice(slash + 1));
+      if (base !== null && peerInt !== null &&
+          Number.isInteger(bits) && bits >= 0 && bits <= 32) {
+        const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+        if ((base & mask) === (peerInt & mask)) return true;
+      }
+    }
+  }
+  return false;
+}
+function resolveClientIp(req, trusted) {
+  const peer = normalizeIp(req.socket && req.socket.remoteAddress) || 'unknown';
+  if (!trusted || !trusted.length || !isTrustedProxy(peer, trusted)) return peer;
+  const xff = req.headers && req.headers['x-forwarded-for'];
+  if (!xff) return peer;
+  const chain = String(xff).split(',').map(normalizeIp).filter(Boolean);
+  if (!chain.length || !chain.every(isIpLike)) return peer; // malformed: distrust
+  for (let i = chain.length - 1; i >= 0; i--) {
+    if (!isTrustedProxy(chain[i], trusted)) return chain[i];
+  }
+  return chain[0]; // every hop trusted: leftmost is the origin client
+}
 
 function createServer(opts) {
   opts = opts || {};
@@ -33,6 +101,9 @@ function createServer(opts) {
   const createLimiter = new RateLimiter({ // mass room-creation guard
     limit: opts.createLimit || 10, windowMs: opts.createWindowMs || 600000 });
   const maxRooms = opts.maxRooms || Number(process.env.ARK_MAX_ROOMS || 1000);
+  const trustedProxies = parseTrustedProxies(
+    opts.trustedProxies != null ? opts.trustedProxies
+      : process.env.ARK_TRUSTED_PROXIES);
   const wss = createWebSocketServer(opts);
   let liveConns = 0;
   const maxConns = opts.maxConns || 2000;
@@ -41,7 +112,13 @@ function createServer(opts) {
     const msg = JSON.stringify({ type: 'state', state: room.publicState() });
     for (const conn of room.conns.values()) conn.send(msg);
   }
+  function broadcastPositions(room) {
+    const msg = JSON.stringify({ type: 'positions',
+      players: room.publicState().players });
+    for (const conn of room.conns.values()) conn.send(msg);
+  }
   function refreshStatus(room) {
+    const prev = room.status;
     if (room.status === 'lobby' && room.players.length === 2 &&
         room.players.every((p) => p.ready && p.online)) {
       room.status = 'playing';
@@ -49,6 +126,11 @@ function createServer(opts) {
       room.status = 'paused';
     } else if (room.status === 'paused' && room.bothOnline()) {
       room.status = 'playing';
+    }
+    if (room.status !== prev) {
+      // No movement time may bank across a status change: avatars
+      // stop and the move clock re-arms on the next accepted move.
+      for (const p of room.players) Scene.stopPlayer(p);
     }
     manager.persist(room);
   }
@@ -73,9 +155,11 @@ function createServer(opts) {
     if (liveConns >= maxConns) { socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (conn) => {
       liveConns++;
-      const ip = req.socket.remoteAddress || 'unknown';
+      const ip = resolveClientIp(req, trustedProxies);
       let session = null; // {room, player}
-      let msgCount = 0, windowStart = Date.now();
+      // Separate budgets: high-frequency move intents must not starve
+      // interact/action messages sharing the same connection.
+      let moveCount = 0, otherCount = 0, windowStart = Date.now();
 
       // A session is current only while this socket is the one bound
       // to the player. Reconnect replaces the binding BEFORE the old
@@ -96,18 +180,22 @@ function createServer(opts) {
         conn.arkSession = session;
         room.conns.set(player.id, conn);
         player.online = true; player.lastSeen = Date.now();
-        refreshStatus(room); broadcast(room);
+        refreshStatus(room); broadcast(room); broadcastPositions(room);
       }
       conn.on('message', (text) => {
         const now = Date.now();
-        if (now - windowStart > 10000) { windowStart = now; msgCount = 0; }
-        if (++msgCount > 100) return send(conn, { type: 'error', error: 'rate-limited' });
         let m;
         try { m = JSON.parse(text); } catch (e) {
           return send(conn, { type: 'error', error: 'bad-json' });
         }
         if (!m || typeof m.type !== 'string') {
           return send(conn, { type: 'error', error: 'bad-message' });
+        }
+        if (now - windowStart > 10000) {
+          windowStart = now; moveCount = 0; otherCount = 0;
+        }
+        if (m.type === 'move' ? ++moveCount > 600 : ++otherCount > 100) {
+          return send(conn, { type: 'error', error: 'rate-limited' });
         }
         if (m.type === 'create') {
           if (session) return send(conn, { type: 'error', error: 'already-in-room' });
@@ -140,6 +228,27 @@ function createServer(opts) {
         if (!isCurrent()) return send(conn, { type: 'error', error: 'superseded' });
         const { room, player } = session;
         player.lastSeen = Date.now();
+        if (m.type === 'move') {
+          const r = Scene.applyMove(room, player, m, now);
+          if (!r.ok) {
+            if (r.reason !== 'move-rate-limited') {
+              send(conn, { type: 'moveRejected', reason: r.reason });
+            }
+            return;
+          }
+          if (r.stopped) manager.persist(room); // save resting position
+          broadcastPositions(room);
+          return;
+        }
+        if (m.type === 'interact') {
+          room.enqueue(() => {
+            if (!isCurrent()) return send(conn, { type: 'error', error: 'superseded' });
+            const result = Scene.applyInteract(manager, room, player, m);
+            send(conn, { type: 'interactResult', result });
+            broadcast(room);
+          });
+          return;
+        }
         if (m.type === 'ready') {
           player.ready = !!m.ready;
           refreshStatus(room); broadcast(room);
@@ -180,9 +289,11 @@ function createServer(opts) {
         if (!wasCurrent) return;
         room.conns.delete(player.id);
         player.online = false; player.lastSeen = Date.now();
+        Scene.stopPlayer(player); // avatar stops, shows offline
+        manager.persist(room);
         if (room.status !== 'closed' && manager.rooms.has(room.code)) {
           refreshStatus(room); // playing -> paused while anyone offline
-          broadcast(room);
+          broadcast(room); broadcastPositions(room);
         }
       });
     });
@@ -221,4 +332,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServer };
+module.exports = { createServer, resolveClientIp, isTrustedProxy, parseTrustedProxies };

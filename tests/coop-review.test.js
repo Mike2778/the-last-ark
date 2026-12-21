@@ -11,7 +11,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const assert = require('node:assert');
 const WebSocket = require('ws');
-const { createServer } = require('../server/server.js');
+const { createServer, resolveClientIp, parseTrustedProxies } = require('../server/server.js');
 const { isOriginAllowed } = require('../server/ws.js');
 const { RateLimiter } = require('../server/rate-limit.js');
 const BALANCE = require('../src/balance.json');
@@ -130,6 +130,63 @@ async function main() {
   assert.strictEqual(isOriginAllowed('http://localhost:5173', '127.0.0.1:8080', { production: false }), true);
   assert.strictEqual(isOriginAllowed('not a url', 'x', { production: false }), false);
   ok('origin policy: prod rejects arbitrary/no origin, allows same-origin + allowlist');
+
+  /* Trusted-proxy / X-Forwarded-For (Demo 1.2 review, P1) */
+  const fakeReq = (peer, xff) => ({ socket: { remoteAddress: peer },
+    headers: xff ? { 'x-forwarded-for': xff } : {} });
+  // Direct deployment: no trusted proxies -> XFF is spoofable, ignored.
+  assert.strictEqual(resolveClientIp(fakeReq('203.0.113.9', '198.51.100.1'), []),
+    '203.0.113.9');
+  assert.deepStrictEqual(parseTrustedProxies('*'), [], 'no trust-all switch');
+  assert.strictEqual(resolveClientIp(fakeReq('203.0.113.9', '198.51.100.1'),
+    parseTrustedProxies('*')), '203.0.113.9');
+  // Untrusted peer claiming to be a proxy: ignored.
+  assert.strictEqual(resolveClientIp(fakeReq('203.0.113.9', '198.51.100.1'),
+    ['127.0.0.1']), '203.0.113.9');
+  // Trusted loopback proxy: client is the XFF entry.
+  assert.strictEqual(resolveClientIp(fakeReq('127.0.0.1', '198.51.100.1'),
+    ['127.0.0.1']), '198.51.100.1');
+  // CIDR-trusted proxy range + multi-hop: skip trusted hops from right.
+  assert.strictEqual(resolveClientIp(
+    fakeReq('172.17.0.2', '198.51.100.1, 172.17.0.3, 10.0.0.5'),
+    ['172.16.0.0/12', '10.0.0.0/8']), '198.51.100.1');
+  // Spoofed prepended entries cannot hide the real client: the first
+  // untrusted hop from the right wins, not the leftmost claim.
+  assert.strictEqual(resolveClientIp(
+    fakeReq('127.0.0.1', '1.2.3.4, 198.51.100.7'), ['127.0.0.1']),
+    '198.51.100.7');
+  // Malformed chain / missing header fall back to the socket peer.
+  assert.strictEqual(resolveClientIp(fakeReq('127.0.0.1', 'not-an-ip'),
+    ['127.0.0.1']), '127.0.0.1');
+  assert.strictEqual(resolveClientIp(fakeReq('::ffff:127.0.0.1', null),
+    ['127.0.0.1']), '127.0.0.1');
+  ok('trusted proxy: XFF honoured only from configured proxies, spoof-proof');
+
+  /* Integration: behind a trusted proxy, create-limit buckets key on
+     the forwarded client IP, so two real clients do not share quota
+     while the same client is still limited. */
+  {
+    const pdir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-proxy-'));
+    const pserver = createServer({ dbPath: path.join(pdir, 'rooms.db'),
+      trustedProxies: ['127.0.0.1'], createLimit: 1, createWindowMs: 60000 });
+    await new Promise((r) => pserver.listen(0, '127.0.0.1', r));
+    const pport = pserver.address().port;
+    const mk = (xff) => new Client(pport, { headers: { 'x-forwarded-for': xff } });
+    const c1 = mk('198.51.100.1');
+    await c1.send({ type: 'create', nickname: 'P1' });
+    await c1.waitFor((m) => m.type === 'joined');
+    const c2 = mk('198.51.100.2'); // different client behind same proxy
+    await c2.send({ type: 'create', nickname: 'P2' });
+    await c2.waitFor((m) => m.type === 'joined');
+    const c3 = mk('198.51.100.1'); // same client again: limited
+    await c3.send({ type: 'create', nickname: 'P3' });
+    const limited = await c3.waitFor((m) => m.type === 'error');
+    assert.strictEqual(limited.error, 'rate-limited');
+    c1.close(); c2.close(); c3.close(); await sleep(150);
+    await new Promise((r) => pserver.close(r));
+    fs.rmSync(pdir, { recursive: true, force: true });
+    ok('trusted proxy integration: per-client create quota behind proxy');
+  }
 
   /* RateLimiter expiry cleanup */
   const rl = new RateLimiter({ limit: 2, windowMs: 1000 });
