@@ -6,6 +6,29 @@
 var $ = function (id) { return document.getElementById(id); };
 var KEY = 'the-last-ark-coop-identity';
 var ws = null, myId = null, roomState = null;
+/* §4.2 world sync cache: full snapshot on join/reconnect/resync,
+   then per-tick field deltas merged in seq order. A seq gap means
+   a delta was lost: ignore further deltas and request one resync
+   full snapshot instead of rendering a diverged world. */
+var worldCache = null, worldSeq = -1, worldResyncPending = false;
+function applyWorldDelta(base, delta, removed) {
+  var out = JSON.parse(JSON.stringify(base || {}));
+  (function merge(dst, src) {
+    Object.keys(src || {}).forEach(function (key) {
+      var sv = src[key];
+      if (sv && typeof sv === 'object' && !Array.isArray(sv) &&
+          dst[key] && typeof dst[key] === 'object' &&
+          !Array.isArray(dst[key])) merge(dst[key], sv);
+      else dst[key] = JSON.parse(JSON.stringify(sv));
+    });
+  })(out, delta);
+  (removed || []).forEach(function (path) {
+    var node = out;
+    for (var i = 0; i < path.length - 1 && node; i++) node = node[path[i]];
+    if (node) delete node[path[path.length - 1]];
+  });
+  return out;
+}
 
 function identity() {
   try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; }
@@ -49,6 +72,7 @@ function connect(firstMessage) {
     if (m.type === 'joined') {
       setConnectButtonsDisabled(false);
       myId = m.playerId;
+      worldCache = null; worldSeq = -1; worldResyncPending = false;
       if (window.ArkScene) ArkScene.onConnect(); // input cleared; state follows
       if (m.token) saveIdentity({ code: m.code, playerId: m.playerId, token: m.token });
       $('lobby').hidden = true; $('room').hidden = false;
@@ -57,8 +81,26 @@ function connect(firstMessage) {
       roomState = m.state; render();
       if (window.ArkScene) ArkScene.onState(m.state);
     } else if (m.type === 'world') {
-      if (window.ArkScene) ArkScene.onWorld(m.world);
-      if (m.world && m.world.notice) $('worldMsg').textContent = '🌲 ' + m.world.notice;
+      if (m.full) {
+        worldCache = m.world; worldSeq = m.seq;
+        worldResyncPending = false;
+      } else if (!worldCache || m.seq > worldSeq + 1 ||
+          m.baseSeq !== worldSeq) {
+        // Lost delta (or no baseline): one resync request, then
+        // wait for the full snapshot; do not apply out of order.
+        if (!worldResyncPending) {
+          worldResyncPending = true;
+          socket.send(JSON.stringify({ type: 'worldResync' }));
+        }
+        return;
+      } else if (m.seq === worldSeq + 1) {
+        worldCache = applyWorldDelta(worldCache, m.delta, m.removed);
+        worldSeq = m.seq;
+      } else return; // duplicate/stale delta
+      if (window.ArkScene) ArkScene.onWorld(worldCache);
+      if (worldCache && worldCache.notice) {
+        $('worldMsg').textContent = '🌲 ' + worldCache.notice;
+      }
       (m.events || []).forEach(function (e) {
         if (e.type === 'discovered') $('interactMsg').textContent = '🗺️ 发现新标记';
         if (e.type === 'checkpoint') $('interactMsg').textContent = '✚ 检查点已激活';

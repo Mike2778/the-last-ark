@@ -78,6 +78,28 @@ async function main() {
   assert.strictEqual(restored.players.b.checkpointId, 'ruin-safe-room');
   ok('migration: legacy/corrupt safe reset with notice, valid restores');
 
+  // --- incremental broadcast diff (§4.2, PR #9 P1) ---
+  const baseView = World.publicWorld(w);
+  const noChange = World.diffWorld(baseView, World.publicWorld(w));
+  assert.deepStrictEqual(noChange.delta, {}, 'unchanged -> empty delta');
+  assert.deepStrictEqual(noChange.removed, []);
+  const changedView = JSON.parse(JSON.stringify(baseView));
+  changedView.tick += 1;
+  changedView.players.b.hp = 73;
+  changedView.discovered['forest-heart'] = { by: 'a', tick: 9 };
+  delete changedView.notice;
+  const d1 = World.diffWorld(baseView, changedView);
+  assert.deepStrictEqual(Object.keys(d1.delta).sort(),
+    ['discovered', 'players', 'tick'],
+    'only changed fields sent: ' + JSON.stringify(d1.delta));
+  assert.deepStrictEqual(d1.delta.players, { b: { hp: 73 } },
+    'nested: only the changed subfield, not the whole player');
+  assert.deepStrictEqual(d1.removed, [['notice']]);
+  assert.deepStrictEqual(
+    World.applyWorldDelta(baseView, d1.delta, d1.removed), changedView,
+    'full + delta reconstructs the exact current view');
+  ok('delta: unchanged fields omitted, nested diff, exact reconstruction');
+
   // --- independent cameras ---
   const camA = Render.cameraFor({ x: 400, y: 300 }, 384, 512, Map);
   const camB = Render.cameraFor({ x: 1300, y: 900 }, 384, 512, Map);
@@ -92,18 +114,32 @@ async function main() {
     { x: 400, y: 300 }, { x: 450, y: 320, online: true }, 384, 512), null);
   ok('camera: dual-device independent + off-screen teammate arrow');
 
-  // --- live server: world broadcast, pause freeze, persistence ---
+  // --- live server: incremental world broadcast (§4.2) ---
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14a-'));
   const server = createServer({ dbPath: path.join(dir, 'rooms.db') });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const mk = () => {
-    const c = { queue: [], waiters: [], lastWorld: null, lastState: null };
+    const c = { queue: [], waiters: [], worldMsgs: [], worldCache: null,
+      worldSeq: -1, lastState: null };
+    Object.defineProperty(c, 'lastWorld', { get: () => c.worldCache });
     c.ws = new WebSocket('ws://127.0.0.1:' + port + '/ws');
     c.ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
-      if (m.type === 'world') c.lastWorld = m.world;
-      if (m.type === 'state') c.lastState = m.state;
+      if (m.type === 'world') {
+        c.worldMsgs.push(m);
+        if (m.full) { c.worldCache = m.world; c.worldSeq = m.seq; }
+        else if (m.seq === c.worldSeq + 1 && m.baseSeq === c.worldSeq) {
+          c.worldCache = World.applyWorldDelta(
+            c.worldCache, m.delta, m.removed);
+          c.worldSeq = m.seq;
+        }
+      }
+      if (m.type === 'state') {
+        c.lastState = m.state;
+        assert.ok(!('world' in m.state),
+          'state channel must not re-send the full world');
+      }
       const i = c.waiters.findIndex((x) => x.pred(m));
       if (i >= 0) c.waiters.splice(i, 1)[0].resolve(m); else c.queue.push(m);
     };
@@ -125,18 +161,75 @@ async function main() {
     const a = mk(), b = mk();
     await a.send({ type: 'create', nickname: 'Alice' });
     const ja = await a.waitFor((m) => m.type === 'joined');
+    const fullA = await a.waitFor((m) => m.type === 'world' && m.full);
+    assert.strictEqual(fullA.reason, 'join');
     await b.send({ type: 'join', code: ja.code, nickname: 'Bob' });
-    await b.waitFor((m) => m.type === 'joined');
+    const jb = await b.waitFor((m) => m.type === 'joined');
+    const fullB = await b.waitFor((m) => m.type === 'world' && m.full);
+    assert.strictEqual(fullB.reason, 'join');
     await a.send({ type: 'ready', ready: true });
     await b.send({ type: 'ready', ready: true });
-    await sleep(600);
-    assert.ok(a.lastWorld && b.lastWorld, 'world broadcast received');
+    await sleep(900);
+    assert.ok(a.lastWorld && b.lastWorld, 'world view reconstructed');
     assert.strictEqual(a.lastWorld.mapId, 'fluorescent-forest-v1');
     assert.ok(a.lastWorld.tick > 0, 'world ticking at 10Hz: ' + a.lastWorld.tick);
     assert.ok(a.lastWorld.discovered['medical-bay'],
       'spawn checkpoint discovered server-side');
     assert.deepStrictEqual(a.lastWorld.discovered, b.lastWorld.discovered);
-    ok('live: world tick + shared discovery broadcast to both');
+    assert.strictEqual(Object.keys(a.lastWorld.players).length, 2,
+      'joiner player field reached A via delta');
+    ok('live: full on join, then shared discovery via deltas to both');
+
+    // P1: per-tick messages are true deltas, never the full world;
+    // unchanged fields are not re-sent; seq is gapless per client.
+    for (const c of [a, b]) {
+      const deltas = c.worldMsgs.filter((m) => !m.full);
+      assert.ok(deltas.length >= 5, 'delta stream: ' + deltas.length);
+      for (const m of deltas) {
+        assert.ok(!('world' in m), 'delta carries no full world');
+        assert.strictEqual(m.baseSeq, m.seq - 1);
+        for (const k of Object.keys(m.delta)) {
+          assert.ok(['tick', 'timeSec', 'players', 'checkpoints',
+            'discovered', 'resourceNodes', 'notice'].includes(k),
+            'delta field: ' + k);
+        }
+        if (!m.events) { // quiet tick: clock fields only
+          assert.ok(Object.keys(m.delta).every(
+            (k) => k === 'tick' || k === 'timeSec'),
+            'quiet tick re-sent unchanged fields: ' +
+              JSON.stringify(m.delta));
+        }
+      }
+      const seqs = c.worldMsgs.map((m) => m.seq);
+      for (let i = 1; i < seqs.length; i++) {
+        assert.ok(seqs[i] === seqs[i - 1] + 1 ||
+          c.worldMsgs[i].full, 'gapless seq: ' + seqs.join(','));
+      }
+      assert.strictEqual(c.worldMsgs.filter((m) => m.full).length, 1,
+        'exactly one full snapshot (join) so far');
+    }
+    // Both players reconstruct the same view at the same seq.
+    for (let i = 0; i < 50 && a.worldSeq !== b.worldSeq; i++) await sleep(20);
+    assert.strictEqual(a.worldSeq, b.worldSeq);
+    assert.deepStrictEqual(a.worldCache, b.worldCache,
+      'both players reconstruct identical world from deltas');
+    const room0 = server.arkManager.rooms.get(ja.code);
+    assert.deepStrictEqual(a.worldCache, World.publicWorld(room0.world),
+      'reconstructed view equals server public view');
+    ok('live: true incremental deltas, gapless seq, identical reconstruction');
+
+    // resync: full snapshot to the requester only, seq continues.
+    const bFullsBefore = b.worldMsgs.filter((m) => m.full).length;
+    await a.send({ type: 'worldResync' });
+    const resync = await a.waitFor(
+      (m) => m.type === 'world' && m.full && m.reason === 'resync');
+    assert.ok(resync.world && resync.world.discovered['medical-bay']);
+    await sleep(350);
+    assert.strictEqual(b.worldMsgs.filter((m) => m.full).length,
+      bFullsBefore, 'resync full goes to requester only');
+    assert.ok(a.worldSeq > resync.seq, 'deltas continue after resync');
+    assert.deepStrictEqual(a.worldCache.discovered, b.worldCache.discovered);
+    ok('live: resync full to requester only, delta seq continues');
 
     // tick/persistence separation: count store writes over ~1.2s of
     // pure world ticking (no actions); must be far below tick count
@@ -151,18 +244,27 @@ async function main() {
     assert.ok(writes <= 2, 'no per-tick persist, writes=' + writes);
     ok('live: tick/persistence separation (writes=' + writes + ')');
 
-    // disconnect freezes world tick
+    // disconnect freezes world tick; reconnect gets a full snapshot
     b.ws.close();
     await sleep(400);
     const frozenTick = a.lastWorld.tick;
     await sleep(700);
     assert.strictEqual(a.lastWorld.tick, frozenTick, 'world frozen offline');
     ok('live: disconnect pauses world tick');
+    const b2 = mk();
+    await b2.send({ type: 'reconnect', code: ja.code,
+      playerId: jb.playerId, token: jb.token });
+    await b2.waitFor((m) => m.type === 'joined');
+    const fullRe = await b2.waitFor((m) => m.type === 'world' && m.full);
+    assert.strictEqual(fullRe.reason, 'reconnect');
+    await sleep(600);
+    assert.ok(b2.lastWorld.tick > frozenTick, 'world resumed after reconnect');
+    assert.deepStrictEqual(b2.lastWorld.discovered, a.lastWorld.discovered);
+    ok('live: reconnect full snapshot, deltas resume, views agree');
 
-    // no 1.4-B actions exist yet
     const room = server.arkManager.rooms.get(ja.code);
     assert.ok(room.world && room.serialize().world.worldSaveVersion === 1);
-    a.ws.close();
+    a.ws.close(); b2.ws.close();
     await sleep(400); // let close handlers persist before store closes
   } finally {
     await new Promise((r) => server.close(r));

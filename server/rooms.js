@@ -62,6 +62,11 @@ class Room {
     this.world = World.loadWorld(saved && saved.world);
     this.players.forEach((p) => World.ensurePlayer(this.world, p.id));
     this.lastWorldSnapshotAt = 0;
+    // §4.2 world broadcast sync (runtime only, never serialized):
+    // monotonic broadcast seq (independent of the persistent
+    // eventSeq) + the last delta-broadcast public view as baseline.
+    this.worldBroadcastSeq = 0;
+    this.lastWorldPublic = null;
     this.seq = (saved && saved.seq) || 0;
     this.processed = new Map((saved && saved.processed) || []); // playerId:actionId -> result
     this.queue = Promise.resolve();
@@ -87,10 +92,46 @@ class Room {
         slot: i, x: p.pos.x, y: p.pos.y, dir: p.pos.dir, moving: !!p.pos.moving,
       })),
       game: this.game,
-      world: World.publicWorld(this.world),
+      // No world view here: `state` is broadcast on actions and the
+      // 1Hz legacy tick, so embedding the full world would re-send
+      // it constantly. World sync is its own channel (§4.2): full
+      // only on join/reconnect/resync/phase, deltas per world tick.
       catalog: CATALOG,
       crises: Core.crisisStatus(this.game),
     };
+  }
+  /* Full world snapshot message (§4.2: join/reconnect/resync/phase
+     switch ONLY). Carries the current broadcast seq so the client
+     can continue with the next delta; does not move the shared
+     delta baseline (the other player may still need fields that
+     changed since it, e.g. a newly joined player). The first full
+     view of a room also seeds the baseline. */
+  worldFullMessage(reason) {
+    const world = World.publicWorld(this.world);
+    if (!this.lastWorldPublic) this.lastWorldPublic = world;
+    return { type: 'world', full: true, reason: reason || 'join',
+      seq: this.worldBroadcastSeq, world, events: [] };
+  }
+  /* Per-tick incremental world message (§4.2 default): only fields
+     changed since the last broadcast, with seq/baseSeq so clients
+     can detect a lost delta and request resync. Returns null when
+     nothing changed and there are no events (nothing to send). */
+  worldDeltaMessage(events) {
+    if (!this.lastWorldPublic) return this.worldFullMessage('join');
+    const curr = World.publicWorld(this.world);
+    const { delta, removed } = World.diffWorld(this.lastWorldPublic, curr);
+    const ev = events || [];
+    if (!Object.keys(delta).length && !removed.length && !ev.length) {
+      return null;
+    }
+    const baseSeq = this.worldBroadcastSeq;
+    this.worldBroadcastSeq++;
+    this.lastWorldPublic = curr;
+    const msg = { type: 'world', full: false,
+      seq: this.worldBroadcastSeq, baseSeq, delta };
+    if (removed.length) msg.removed = removed;
+    if (ev.length) msg.events = ev;
+    return msg;
   }
   bothOnline() {
     return this.players.length === MAX_PLAYERS && this.players.every((p) => p.online);

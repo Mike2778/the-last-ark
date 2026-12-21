@@ -122,16 +122,70 @@ function snapshot(world) {
   world.lastAppliedEventSeq = world.eventSeq;
   return JSON.parse(JSON.stringify(world));
 }
-/* Public (broadcast) view: full skeleton state is small (<1KiB);
-   incremental field deltas arrive with combat in 1.4-B. */
+/* Public (broadcast) view. Deep-copied so a retained broadcast
+   baseline can never alias live state. This full view is sent ONLY
+   on join/reconnect, client resync, or phase switch (§4.2); the
+   per-tick broadcast is the field delta below. */
 function publicWorld(world) {
-  return {
+  return JSON.parse(JSON.stringify({
     worldSaveVersion: world.worldSaveVersion, mapId: world.mapId,
     tick: world.tick, timeSec: Math.floor(world.timeSec),
     players: world.players, checkpoints: world.checkpoints,
     discovered: world.discovered, resourceNodes: world.resourceNodes,
     notice: world.notice,
-  };
+  }));
+}
+/* §4.2 incremental broadcast: nested field diff between two public
+   views. Only actually-changed fields appear (e.g. one player's hp,
+   one newly discovered point); unchanged subtrees are omitted
+   entirely, never re-sent. Deleted keys are reported as paths in
+   `removed` so reconstruction stays exact. Arrays are values. */
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+function diffWorld(prev, curr) {
+  const delta = {}, removed = [];
+  (function walk(p, c, path, out) {
+    for (const key of Object.keys(c)) {
+      const pv = p ? p[key] : undefined, cv = c[key];
+      if (isPlainObject(cv) && isPlainObject(pv)) {
+        const sub = {};
+        walk(pv, cv, path.concat(key), sub);
+        if (Object.keys(sub).length) out[key] = sub;
+      } else if (JSON.stringify(pv) !== JSON.stringify(cv)) {
+        out[key] = JSON.parse(JSON.stringify(cv));
+      }
+    }
+    if (p) for (const key of Object.keys(p)) {
+      if (!Object.prototype.hasOwnProperty.call(c, key)) {
+        removed.push(path.concat(key));
+      }
+    }
+  })(prev || {}, curr || {}, [], delta);
+  return { delta, removed };
+}
+/* Reconstruct the current public view from a cached full view plus
+   one delta. Pure: the base is not mutated. The browser client
+   applies the identical merge (coop/coop.js); tests prove both
+   players reconstruct the server view from full + deltas. */
+function applyWorldDelta(base, delta, removed) {
+  const out = JSON.parse(JSON.stringify(base || {}));
+  (function merge(dst, src) {
+    for (const key of Object.keys(src || {})) {
+      if (isPlainObject(src[key]) && isPlainObject(dst[key])) {
+        merge(dst[key], src[key]);
+      } else {
+        dst[key] = JSON.parse(JSON.stringify(src[key]));
+      }
+    }
+  })(out, delta);
+  for (const path of removed || []) {
+    let node = out;
+    for (let i = 0; i < path.length - 1 && node; i++) node = node[path[i]];
+    if (node) delete node[path[path.length - 1]];
+  }
+  return out;
 }
 module.exports = { WORLD_SAVE_VERSION, TICK_HZ, SNAPSHOT_INTERVAL_MS,
-  newWorld, loadWorld, ensurePlayer, tick, snapshot, publicWorld };
+  newWorld, loadWorld, ensurePlayer, tick, snapshot, publicWorld,
+  diffWorld, applyWorldDelta };

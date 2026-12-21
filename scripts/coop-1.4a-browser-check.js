@@ -152,11 +152,21 @@ async function launchChrome(port, profileDir) {
     await B.page.eval("document.getElementById('scene').scrollIntoView()");
     await sleep(200);
     await B.page.shot(path.join(shotDir, 'demo-1.4a-02-base-B-390.png'));
-    // world state shared: discovery markers identical via server state
+    // world state shared: both windows reconstruct the same view
+    // from join full snapshot + per-tick deltas (§4.2)
     const room = [...server.arkManager.rooms.values()][0];
     check('server world ticking + medical checkpoint discovered',
       room.world.tick > 10 && !!room.world.discovered['medical-bay'],
       'tick=' + room.world.tick);
+    const worldA = await A.page.eval('ArkScene._world()');
+    const worldB = await B.page.eval('ArkScene._world()');
+    check('both windows reconstruct world from deltas (discovery + tick)',
+      !!worldA && !!worldB &&
+      !!worldA.discovered['medical-bay'] &&
+      !!worldB.discovered['medical-bay'] &&
+      worldA.tick > 10 && Math.abs(worldA.tick - worldB.tick) <= 2 &&
+      Object.keys(worldA.players).length === 2,
+      JSON.stringify({ a: worldA && worldA.tick, b: worldB && worldB.tick }));
     // disconnect B -> pause; reconnect -> resume, world intact
     const tickBefore = room.world.tick;
     await B.page.eval('ws.close()');
@@ -169,6 +179,11 @@ async function launchChrome(port, profileDir) {
     await B.page.waitFor("document.getElementById('status').textContent.includes('合作进行中')", 'B resumed');
     await sleep(500);
     check('reconnect resumes world', room.world.tick > tickBefore);
+    const worldB2 = await B.page.eval('ArkScene._world()');
+    check('reconnect full snapshot restores B world view',
+      !!worldB2 && !!worldB2.discovered['medical-bay'] &&
+      worldB2.tick >= tickBefore,
+      JSON.stringify(worldB2 && worldB2.tick));
     await B.page.shot(path.join(shotDir, 'demo-1.4a-03-reconnected-B-390.png'));
     check('no horizontal overflow (390px)',
       await A.page.eval('document.documentElement.scrollWidth<=390') &&

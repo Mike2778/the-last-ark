@@ -391,7 +391,8 @@
         clearInput(); // status change: drop held keys/joystick
       }
       syncPlayers(state.players);
-      if (state.world) worldState = state.world;
+      // World view arrives only via the §4.2 world channel
+      // (full on join/reconnect/resync, deltas per tick).
     },
     onPositions: function (list) { syncPlayers(list); },
     onWorld: function (world) { worldState = world; },
@@ -409,6 +410,7 @@
     },
     clearInput: clearInput,
     _players: function () { return players; }, // test/debug hook
+    _world: function () { return worldState; }, // reconstructed view
     _status: function () { return { roomStatus: roomStatus, connected: connected }; },
   };
 })();
