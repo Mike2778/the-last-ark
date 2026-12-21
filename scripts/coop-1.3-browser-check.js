@@ -103,6 +103,7 @@ async function launchChrome(port, profileDir) {
   const A = await launchChrome(19331, path.join(tmp, 'profileA'));
   const B = await launchChrome(19332, path.join(tmp, 'profileB'));
   const shotDir = path.join(__dirname, '..', 'docs', 'screenshots');
+  fs.mkdirSync(shotDir, { recursive: true });
   try {
     await A.page.send('Page.navigate', { url: base });
     await B.page.send('Page.navigate', { url: base });
