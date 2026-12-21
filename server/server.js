@@ -12,12 +12,15 @@ const { createWebSocketServer } = require('./ws.js');
 const { RateLimiter } = require('./rate-limit.js');
 const { openStore } = require('./store.js');
 const { RoomManager } = require('./rooms.js');
+const Scene = require('./scene.js');
 
 const ROOT = path.join(__dirname, '..');
 const STATIC = {
   '/': ['coop/index.html', 'text/html; charset=utf-8'],
   '/coop.js': ['coop/coop.js', 'text/javascript; charset=utf-8'],
   '/coop.css': ['coop/coop.css', 'text/css; charset=utf-8'],
+  '/scene-map.js': ['coop/scene-map.js', 'text/javascript; charset=utf-8'],
+  '/scene.js': ['coop/scene.js', 'text/javascript; charset=utf-8'],
   '/healthz': null,
 };
 
@@ -39,6 +42,11 @@ function createServer(opts) {
   function send(conn, obj) { conn.send(JSON.stringify(obj)); }
   function broadcast(room) {
     const msg = JSON.stringify({ type: 'state', state: room.publicState() });
+    for (const conn of room.conns.values()) conn.send(msg);
+  }
+  function broadcastPositions(room) {
+    const msg = JSON.stringify({ type: 'positions',
+      players: room.publicState().players });
     for (const conn of room.conns.values()) conn.send(msg);
   }
   function refreshStatus(room) {
@@ -96,18 +104,20 @@ function createServer(opts) {
         conn.arkSession = session;
         room.conns.set(player.id, conn);
         player.online = true; player.lastSeen = Date.now();
-        refreshStatus(room); broadcast(room);
+        refreshStatus(room); broadcast(room); broadcastPositions(room);
       }
       conn.on('message', (text) => {
         const now = Date.now();
-        if (now - windowStart > 10000) { windowStart = now; msgCount = 0; }
-        if (++msgCount > 100) return send(conn, { type: 'error', error: 'rate-limited' });
         let m;
         try { m = JSON.parse(text); } catch (e) {
           return send(conn, { type: 'error', error: 'bad-json' });
         }
         if (!m || typeof m.type !== 'string') {
           return send(conn, { type: 'error', error: 'bad-message' });
+        }
+        if (now - windowStart > 10000) { windowStart = now; msgCount = 0; }
+        if (++msgCount > (m.type === 'move' ? 600 : 100)) {
+          return send(conn, { type: 'error', error: 'rate-limited' });
         }
         if (m.type === 'create') {
           if (session) return send(conn, { type: 'error', error: 'already-in-room' });
@@ -140,6 +150,27 @@ function createServer(opts) {
         if (!isCurrent()) return send(conn, { type: 'error', error: 'superseded' });
         const { room, player } = session;
         player.lastSeen = Date.now();
+        if (m.type === 'move') {
+          const r = Scene.applyMove(room, player, m, now);
+          if (!r.ok) {
+            if (r.reason !== 'move-rate-limited') {
+              send(conn, { type: 'moveRejected', reason: r.reason });
+            }
+            return;
+          }
+          if (r.stopped) manager.persist(room); // save resting position
+          broadcastPositions(room);
+          return;
+        }
+        if (m.type === 'interact') {
+          room.enqueue(() => {
+            if (!isCurrent()) return send(conn, { type: 'error', error: 'superseded' });
+            const result = Scene.applyInteract(manager, room, player, m);
+            send(conn, { type: 'interactResult', result });
+            broadcast(room);
+          });
+          return;
+        }
         if (m.type === 'ready') {
           player.ready = !!m.ready;
           refreshStatus(room); broadcast(room);
@@ -180,9 +211,11 @@ function createServer(opts) {
         if (!wasCurrent) return;
         room.conns.delete(player.id);
         player.online = false; player.lastSeen = Date.now();
+        Scene.stopPlayer(player); // avatar stops, shows offline
+        manager.persist(room);
         if (room.status !== 'closed' && manager.rooms.has(room.code)) {
           refreshStatus(room); // playing -> paused while anyone offline
-          broadcast(room);
+          broadcast(room); broadcastPositions(room);
         }
       });
     });

@@ -19,6 +19,7 @@
    in ACTION_HANDLERS as explicit stubs, not half-implemented. */
 const crypto = require('node:crypto');
 const Core = require('../src/game-core.js');
+const Scene = require('./scene.js');
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 const CODE_LEN = 8; // 31^8 ≈ 8.5e11, plus join rate-limiting in server.js
@@ -51,7 +52,8 @@ class Room {
     this.status = (saved && saved.status) || 'lobby'; // lobby|playing|paused|closed
     if (this.status === 'playing') this.status = 'paused'; // restored rooms start paused
     this.players = (saved && saved.players) || []; // {id,nickname,tokenHash,ready,online,lastSeen}
-    this.players.forEach((p) => { p.online = false; p.ready = this.status === 'lobby' ? !!p.ready : true; });
+    this.players.forEach((p, i) => { p.online = false; p.ready = this.status === 'lobby' ? !!p.ready : true;
+      p.pos = Scene.cleanPos(p.pos, i); p.lastMoveAt = 0; });
     this.game = (saved && saved.game) || Core.newState();
     this.seq = (saved && saved.seq) || 0;
     this.processed = new Map((saved && saved.processed) || []); // playerId:actionId -> result
@@ -64,6 +66,7 @@ class Room {
       players: this.players.map((p) => ({
         id: p.id, nickname: p.nickname, tokenHash: p.tokenHash,
         ready: p.ready, lastSeen: p.lastSeen,
+        pos: { x: p.pos.x, y: p.pos.y, dir: p.pos.dir },
       })),
       game: this.game, seq: this.seq,
       processed: Array.from(this.processed.entries()).slice(-ACTION_ID_KEEP),
@@ -72,8 +75,9 @@ class Room {
   publicState() {
     return {
       code: this.code, status: this.status, seq: this.seq,
-      players: this.players.map((p) => ({
+      players: this.players.map((p, i) => ({
         id: p.id, nickname: p.nickname, ready: p.ready, online: !!p.online,
+        slot: i, x: p.pos.x, y: p.pos.y, dir: p.pos.dir, moving: !!p.pos.moving,
       })),
       game: this.game,
     };
@@ -139,6 +143,7 @@ class RoomManager {
       id: crypto.randomBytes(8).toString('hex'),
       nickname: cleanNickname(nickname),
       tokenHash: hashToken(token), ready: false, online: false, lastSeen: Date.now(),
+      pos: Scene.spawnFor(room.players.length), lastMoveAt: 0,
     };
     room.players.push(player);
     return { ...player, token }; // token returned once, never stored raw
