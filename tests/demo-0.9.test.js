@@ -145,12 +145,12 @@ ok('ark four stages in order, then engine launch wins', () => {
   assert.equal(C.build(s, 'engine'), false); // maxCount 1
 });
 
-ok('save v9 round-trip keeps tech/ark/faults/events; v8 migrates', () => {
+ok('save v10 round-trip keeps tech/ark/faults/events; v8 migrates', () => {
   const s = rich(); s.tech.industrial1 = true; s.ark.power = true;
   s.faults.miner = 1; s.buildings.miner = 3; s.eventsSeen.ev_survivor = true;
   s.crew = 2; s.playTimeSec = 1234;
   const back = C.deserialize(C.serialize(s), 0);
-  assert.equal(back.saveVersion, 9);
+  assert.equal(back.saveVersion, 10);
   assert.equal(back.tech.industrial1, true);
   assert.equal(back.ark.power, true);
   assert.equal(back.faults.miner, 1);
@@ -162,7 +162,7 @@ ok('save v9 round-trip keeps tech/ark/faults/events; v8 migrates', () => {
     questsDone: { q1: true }, clicks: 4, startedAt: 0, lastTick: 0, won: false });
   const r = C.parseSave(v8, 0);
   assert.equal(r.ok, true); assert.equal(r.migratedFrom, 8);
-  assert.equal(r.state.saveVersion, 9);
+  assert.equal(r.state.saveVersion, 10);
   assert.equal(r.state.resources.scrap, 77);
   assert.deepEqual(r.state.tech, {}); assert.deepEqual(r.state.ark, {});
 });

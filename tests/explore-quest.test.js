@@ -10,11 +10,11 @@ ok('zone prerequisite chain locks later zones', () => {
   assert.equal(C.explore(s, 'dock'), true);
   assert.equal(C.zoneAvailable(s, 'reactor').ok, true);
 });
-ok('quest prerequisites: q2 cannot claim before q1', () => {
-  const s = C.newState(0); s.buildings.miner = 1; // q2 condition met, q1 not
+ok('quest prerequisites: q2 cannot claim before its chain (1.0 chain)', () => {
+  const s = C.newState(0); s.buildings.miner = 1; // q2 condition met, chain not
   assert.deepEqual(C.claimQuests(s), []);
-  s.resources.scrap = 30;
-  assert.deepEqual(C.claimQuests(s), ['q1', 'q2']); // chain resolves in one pass
+  s.resources.scrap = 30; s.clicks = 40; s.explored.dock = 1;
+  assert.deepEqual(C.claimQuests(s), ['q1', 'q_scavenge', 'q_dock', 'q2']); // chain resolves in one pass
 });
 ok('condition DSL types', () => {
   const s = C.newState(0); s.clicks = 5; s.explored.dock = 2;

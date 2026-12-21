@@ -40,7 +40,7 @@ ok('UI source has no legacy building-config field references', () => {
   assert.ok(main.includes('C.buildingEnergyText(b)'), 'building card must use buildingEnergyText');
 });
 
-ok('build/demo-0.9.html and build/index.html are in sync with src/', () => {
+ok('build/demo-1.0.html and build/index.html are in sync with src/', () => {
   let expected = read('src/index.html');
   expected = expected.replace('<link rel="stylesheet" href="style.css">',
     '<style>\n' + read('src/style.css') + '\n</style>');
@@ -48,7 +48,7 @@ ok('build/demo-0.9.html and build/index.html are in sync with src/', () => {
     '<script src="balance.js"></script><script src="game-core.js"></script><script src="main.js"></script>',
     '<script>\n' + read('src/balance.js') + '\n</script>\n<script>\n' + read('src/game-core.js') +
     '\n</script>\n<script>\n' + read('src/main.js') + '\n</script>');
-  for (const f of ['build/demo-0.9.html', 'build/index.html']) {
+  for (const f of ['build/demo-1.0.html', 'build/index.html']) {
     const built = read(f);
     assert.equal(built, expected, f + ' out of sync with src/ (run npm run build:demo)');
     assert.ok(!/\bb\.energy\b/.test(built), f + ' still reads b.energy');
