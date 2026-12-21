@@ -77,6 +77,19 @@
       stored: stored, capacity: cap, powered: (prod - cons) >= 0 || stored > 0 };
   }
   function energyBalance(s) { return energyInfo(s).net; }
+  /* Display text for one building's energy config (0.8 fields only:
+     energyProduction / energyConsumption / storageCapacity). Pure so the
+     UI card and the regression test share exactly one implementation. */
+  function buildingEnergyText(b) {
+    var prod = clampNonNeg(b && b.energyProduction, 0);
+    var cons = clampNonNeg(b && b.energyConsumption, 0);
+    var cap = clampNonNeg(b && b.storageCapacity, 0);
+    var parts = [];
+    if (prod > 0) parts.push('产能 +' + prod + '/s');
+    if (cons > 0) parts.push('耗能 -' + cons + '/s');
+    if (cap > 0) parts.push('储能 +' + cap);
+    return parts.length ? parts.join(' · ') : '能源 0/s';
+  }
   function rates(s) { // per-second rates while powered
     var r = { scrap: 0, food: 0, data: 0 };
     for (var k in BUILDINGS) for (var res in BUILDINGS[k].rate)
@@ -198,7 +211,8 @@
     return r.ok ? r.state : null;
   }
   return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
-    newState: newState, energyBalance: energyBalance, energyInfo: energyInfo, rates: rates, tick: tick,
+    newState: newState, energyBalance: energyBalance, energyInfo: energyInfo,
+    buildingEnergyText: buildingEnergyText, rates: rates, tick: tick,
     canAfford: canAfford, build: build, explore: explore, zoneAvailable: zoneAvailable,
     claimQuests: claimQuests, questAvailable: questAvailable, checkCondition: checkCondition,
     serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,

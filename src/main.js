@@ -33,7 +33,7 @@ function render() {
   if (tab === 'build') Object.keys(C.BUILDINGS).forEach(function (id) {
     var b = C.BUILDINGS[id];
     html += '<div class="card"><div>' + b.name + ' ×' + state.buildings[id] +
-      '<small>成本 ' + costText(b.cost) + ' · 能源 ' + (b.energy > 0 ? '+' : '') + b.energy + '</small></div>' +
+      '<small>成本 ' + costText(b.cost) + ' · ' + C.buildingEnergyText(b) + '</small></div>' +
       '<button data-build="' + id + '"' + (C.canAfford(state, b.cost) ? '' : ' disabled') + '>建造</button></div>';
   });
   if (tab === 'explore') C.ZONES.forEach(function (z) {
