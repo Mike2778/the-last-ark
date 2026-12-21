@@ -22,6 +22,8 @@ const STATIC = {
   '/coop.css': ['coop/coop.css', 'text/css; charset=utf-8'],
   '/scene-map.js': ['coop/scene-map.js', 'text/javascript; charset=utf-8'],
   '/scene.js': ['coop/scene.js', 'text/javascript; charset=utf-8'],
+  '/world-map.js': ['server/world-map.js', 'text/javascript; charset=utf-8'],
+  '/world-render.js': ['coop/world-render.js', 'text/javascript; charset=utf-8'],
   '/healthz': null,
 };
 
@@ -170,7 +172,7 @@ function createServer(opts) {
         return !!session && !session.superseded &&
           session.room.conns.get(session.player.id) === conn;
       }
-      function bind(room, player) {
+      function bind(room, player, reason) {
         const old = room.conns.get(player.id);
         if (old && old !== conn) {
           if (old.arkSession) old.arkSession.superseded = true;
@@ -181,6 +183,10 @@ function createServer(opts) {
         room.conns.set(player.id, conn);
         player.online = true; player.lastSeen = Date.now();
         refreshStatus(room); broadcast(room); broadcastPositions(room);
+        // §4.2: full world snapshot only on join/reconnect (here),
+        // client resync, or phase switch — sent to this connection
+        // only; the partner keeps receiving deltas.
+        send(conn, room.worldFullMessage(reason || 'join'));
       }
       conn.on('message', (text) => {
         const now = Date.now();
@@ -203,7 +209,7 @@ function createServer(opts) {
           if (manager.rooms.size >= maxRooms) return send(conn, { type: 'error', error: 'server-full' });
           const { room, player } = manager.createRoom(m.nickname);
           send(conn, { type: 'joined', code: room.code, playerId: player.id, token: player.token });
-          bind(room, room.players[0]);
+          bind(room, room.players[0], 'join');
           return;
         }
         if (m.type === 'join') {
@@ -212,7 +218,7 @@ function createServer(opts) {
           const r = manager.joinRoom(m.code, m.nickname);
           if (r.error) return send(conn, { type: 'error', error: r.error });
           send(conn, { type: 'joined', code: r.room.code, playerId: r.player.id, token: r.player.token });
-          bind(r.room, r.room.players[r.room.players.length - 1]);
+          bind(r.room, r.room.players[r.room.players.length - 1], 'join');
           return;
         }
         if (m.type === 'reconnect') {
@@ -221,13 +227,19 @@ function createServer(opts) {
           const r = manager.authenticate(m.code, m.playerId, m.token);
           if (r.error) return send(conn, { type: 'error', error: r.error });
           send(conn, { type: 'joined', code: r.room.code, playerId: r.player.id, reconnected: true });
-          bind(r.room, r.player);
+          bind(r.room, r.player, 'reconnect');
           return;
         }
         if (!session) return send(conn, { type: 'error', error: 'not-in-room' });
         if (!isCurrent()) return send(conn, { type: 'error', error: 'superseded' });
         const { room, player } = session;
         player.lastSeen = Date.now();
+        if (m.type === 'worldResync') {
+          // §4.2: client detected a broadcast-seq gap; full world
+          // snapshot to this connection only, seq continues from it.
+          send(conn, room.worldFullMessage('resync'));
+          return;
+        }
         if (m.type === 'move') {
           const r = Scene.applyMove(room, player, m, now);
           if (!r.ok) {
@@ -302,6 +314,18 @@ function createServer(opts) {
   const tickTimer = setInterval(() => {
     for (const room of manager.tickAll(1)) broadcast(room);
   }, 1000);
+  // Demo 1.4-A world tick 10Hz (§4.2): incremental broadcast only —
+  // each tick sends just the world fields that changed, with
+  // seq/baseSeq for gap detection; never the full world state.
+  // Persistence handled inside worldTickAll (critical/15s snapshot).
+  const worldTimer = setInterval(() => {
+    for (const { room, events } of manager.worldTickAll(0.1)) {
+      const delta = room.worldDeltaMessage(events);
+      if (!delta) continue; // nothing changed, nothing to send
+      const msg = JSON.stringify(delta);
+      for (const conn of room.conns.values()) conn.send(msg);
+    }
+  }, 100);
   const sweepTimer = setInterval(() => {
     manager.sweepExpired();
     joinLimiter.cleanup(); createLimiter.cleanup();
@@ -315,7 +339,7 @@ function createServer(opts) {
     }
   }, 30000);
   server.on('close', () => {
-    clearInterval(tickTimer); clearInterval(sweepTimer); clearInterval(pingTimer);
+    clearInterval(tickTimer); clearInterval(worldTimer); clearInterval(sweepTimer); clearInterval(pingTimer);
     wss.close(); store.close();
   });
   server.arkManager = manager;

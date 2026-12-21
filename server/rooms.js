@@ -21,6 +21,7 @@
 const crypto = require('node:crypto');
 const Core = require('../src/game-core.js');
 const Scene = require('./scene.js');
+const World = require('./world-core.js');
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 const CODE_LEN = 8; // 31^8 ≈ 8.5e11, plus join rate-limiting in server.js
@@ -56,6 +57,16 @@ class Room {
     this.players.forEach((p, i) => { p.online = false; p.ready = this.status === 'lobby' ? !!p.ready : true;
       p.pos = Scene.cleanPos(p.pos, i); p.lastMoveAt = 0; });
     this.game = (saved && saved.game) || Core.newState();
+    // Demo 1.4-A world skeleton (§4.7: legacy rooms keep identity,
+    // world resets with notice; incremental resources never convert)
+    this.world = World.loadWorld(saved && saved.world);
+    this.players.forEach((p) => World.ensurePlayer(this.world, p.id));
+    this.lastWorldSnapshotAt = 0;
+    // §4.2 world broadcast sync (runtime only, never serialized):
+    // monotonic broadcast seq (independent of the persistent
+    // eventSeq) + the last delta-broadcast public view as baseline.
+    this.worldBroadcastSeq = 0;
+    this.lastWorldPublic = null;
     this.seq = (saved && saved.seq) || 0;
     this.processed = new Map((saved && saved.processed) || []); // playerId:actionId -> result
     this.queue = Promise.resolve();
@@ -69,7 +80,7 @@ class Room {
         ready: p.ready, lastSeen: p.lastSeen,
         pos: { x: p.pos.x, y: p.pos.y, dir: p.pos.dir },
       })),
-      game: this.game, seq: this.seq,
+      game: this.game, world: this.world, seq: this.seq,
       processed: Array.from(this.processed.entries()).slice(-ACTION_ID_KEEP),
     };
   }
@@ -81,9 +92,46 @@ class Room {
         slot: i, x: p.pos.x, y: p.pos.y, dir: p.pos.dir, moving: !!p.pos.moving,
       })),
       game: this.game,
+      // No world view here: `state` is broadcast on actions and the
+      // 1Hz legacy tick, so embedding the full world would re-send
+      // it constantly. World sync is its own channel (§4.2): full
+      // only on join/reconnect/resync/phase, deltas per world tick.
       catalog: CATALOG,
       crises: Core.crisisStatus(this.game),
     };
+  }
+  /* Full world snapshot message (§4.2: join/reconnect/resync/phase
+     switch ONLY). Carries the current broadcast seq so the client
+     can continue with the next delta; does not move the shared
+     delta baseline (the other player may still need fields that
+     changed since it, e.g. a newly joined player). The first full
+     view of a room also seeds the baseline. */
+  worldFullMessage(reason) {
+    const world = World.publicWorld(this.world);
+    if (!this.lastWorldPublic) this.lastWorldPublic = world;
+    return { type: 'world', full: true, reason: reason || 'join',
+      seq: this.worldBroadcastSeq, world, events: [] };
+  }
+  /* Per-tick incremental world message (§4.2 default): only fields
+     changed since the last broadcast, with seq/baseSeq so clients
+     can detect a lost delta and request resync. Returns null when
+     nothing changed and there are no events (nothing to send). */
+  worldDeltaMessage(events) {
+    if (!this.lastWorldPublic) return this.worldFullMessage('join');
+    const curr = World.publicWorld(this.world);
+    const { delta, removed } = World.diffWorld(this.lastWorldPublic, curr);
+    const ev = events || [];
+    if (!Object.keys(delta).length && !removed.length && !ev.length) {
+      return null;
+    }
+    const baseSeq = this.worldBroadcastSeq;
+    this.worldBroadcastSeq++;
+    this.lastWorldPublic = curr;
+    const msg = { type: 'world', full: false,
+      seq: this.worldBroadcastSeq, baseSeq, delta };
+    if (removed.length) msg.removed = removed;
+    if (ev.length) msg.events = ev;
+    return msg;
   }
   bothOnline() {
     return this.players.length === MAX_PLAYERS && this.players.every((p) => p.online);
@@ -197,6 +245,7 @@ class RoomManager {
       pos: Scene.spawnFor(room.players.length), lastMoveAt: 0,
     };
     room.players.push(player);
+    World.ensurePlayer(room.world, player.id);
     return { ...player, token }; // token returned once, never stored raw
   }
   joinRoom(code, nickname) {
@@ -257,9 +306,35 @@ class RoomManager {
         Core.tick(room.game, dtSec);
         Core.claimQuests(room.game);
         room.seq++;
-        this.persist(room);
+        // §4.2 tick/persistence separation: no sync write per tick;
+        // persisted on actions, status change, disconnect and the
+        // 15s world snapshot (worldTickAll).
         changed.push(room);
       }
+    }
+    return changed;
+  }
+  /* Demo 1.4-A world tick at 10Hz (server timer). Advances only
+     while playing + both online (disconnect freezes the world).
+     Returns rooms whose world changed (for incremental broadcast)
+     plus critical events; persists ONLY on critical events
+     (discovery/checkpoint) or the 15s snapshot, never per tick. */
+  worldTickAll(dtSec, now) {
+    now = now || Date.now();
+    const changed = [];
+    for (const room of this.rooms.values()) {
+      if (room.status !== 'playing' || !room.bothOnline()) continue;
+      const events = World.tick(room.world, dtSec,
+        room.players.map((p) => ({ id: p.id, x: p.pos.x, y: p.pos.y,
+          online: !!p.online })));
+      let persisted = false;
+      if (events.length) { this.persist(room); persisted = true; }
+      if (now - room.lastWorldSnapshotAt >= World.SNAPSHOT_INTERVAL_MS) {
+        room.lastWorldSnapshotAt = now;
+        World.snapshot(room.world); // seq + boundary, same instant
+        if (!persisted) this.persist(room);
+      }
+      changed.push({ room, events });
     }
     return changed;
   }

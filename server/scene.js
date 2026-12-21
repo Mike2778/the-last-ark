@@ -6,7 +6,7 @@
    Client-supplied coordinates are rejected outright. Position state
    is separate from the economy state (resources/tech/buildings),
    which still only changes through RoomManager.applyAction. */
-const Map = require('../coop/scene-map.js');
+const Map = require('./world-map.js'); // 1.4-A forest (base preserved SW)
 
 const MIN_MOVE_INTERVAL_MS = 20;  // >50 move msgs/s is abuse
 const MAX_DT_MS = 120;            // one message moves at most this far

@@ -1,5 +1,35 @@
 # 版本记录
 
+## Demo 1.4-A PR #9 第二次复审修复 — 2026-12-21（demo-1.4-a，未合并）
+- P2 客户端增量处理顺序（coop/coop.js）：m.seq <= worldSeq
+  的重复/过期增量先行直接忽略，不请求 resync、不改缓存；
+  无全量基线或 seq 跳跃、baseSeq 不匹配才请求 resync；
+  仅 seq === worldSeq + 1 且 baseSeq 匹配时应用
+- 测试 18 文件 203 项全绿（coop-1.4a 13→17：重复不 resync、
+  过期不改缓存不 resync、真丢序只请求一次、resync 后继续
+  增量，均以 vm 加载真实 coop.js 验证）；双窗口 13/13
+  （390×844 模拟，非真机）；真双手机/HTTPS-WSS 未测
+
+## Demo 1.4-A PR #9 复审修复 — 2026-12-21（demo-1.4-a，未合并）
+- P1 世界广播改真增量（§4.2）：10Hz 每 tick 只发变化字段的
+  嵌套 diff，安静 tick 仅 tick/timeSec，不再每 100ms 发完整
+  世界状态；`state` 通道移除嵌入的全量 world
+- 全量世界快照仅加入/重连/resync（仅目标连接）发送，阶段
+  切换预留同一通道；增量包带 seq/baseSeq，客户端丢序发
+  worldResync、重复/过期增量忽略、按序合并重构
+- 测试 18 文件 199 项全绿（coop-1.4a 9→13：无变化字段不
+  重发、双玩家增量重构一致、resync/重连全量）；双窗口
+  13/13（390×844 模拟，非真机）；真双手机/HTTPS-WSS 未测
+
+## Demo 1.4-A 世界骨架 — 2026-12-21（demo-1.4-a，待复审）
+- PR #8 计划已批准合并入 demo-1.0.1（merge 6f694a3）；旧分支保留
+- 荧光森林地图 server/world-map.js（48×36，基地西南保留）、
+  世界核心 server/world-core.js（worldSaveVersion=1、检查点/
+  共享发现、10Hz tick、快照边界、旧存档安全重置）
+- 双设备独立摄像机 + 队友方向箭头；tick/持久化分离
+- 测试 18 文件 195 项全绿；双窗口 11/11（非真机）；
+  报告 docs/demo-1.4a-report.md；真双手机/HTTPS-WSS 未测
+
 ## Demo 1.3 PR #7 复审修复 — 2026-12-21（demo-1.3，未合并）
 - 补齐故障维修 UI：故障设施选择器 + 维修按钮（选项/成本来自
   服务器状态与 catalog，无故障/非 playing 禁用，服务器扣费结算）
