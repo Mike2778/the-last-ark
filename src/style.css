@@ -35,4 +35,10 @@ h2{font-size:15px;margin:14px 0 4px}
 .crisis-actions button{font-size:13px;padding:6px}
 .card.story{border-color:#e6c22d}
 .card.victory{border-color:#2de2e6;background:#173a4d}
-@media (max-width:360px){.map .cell{font-size:15px;min-height:44px}}
+@media (max-width:360px){.map .cell{font-size:15px}body{padding:8px}}
+.card button{flex:0 0 auto;min-width:64px;padding:6px 10px;white-space:nowrap}
+.card>div{min-width:0;overflow-wrap:anywhere}
+#res div{overflow-wrap:anywhere}
+.crisis-actions button{font-size:12px;line-height:1.35}
+.map .cell.selected{outline:3px solid #fff;outline-offset:-3px}
+footer{flex-wrap:wrap}

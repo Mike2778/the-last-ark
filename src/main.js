@@ -3,22 +3,34 @@ var C = window.ArkCore;
 var KEY = 'the-last-ark-save-v10', BACKUP_KEY = KEY + '-backup';
 var LEGACY_KEYS = ['the-last-ark-save-v9', 'the-last-ark-save-v8', 'the-last-ark-save-v7'];
 /* Load: v10 primary -> v10 backup -> legacy v9/v8/v7 (migrated) -> fresh. */
-var recovered = C.recoverSave(localStorage.getItem(KEY), localStorage.getItem(BACKUP_KEY));
+/* localStorage can throw (Safari private mode / quota / disabled
+   cookies); the game must still boot and play in-memory. */
+var store = {
+  get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: function (k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  remove: function (k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+};
+var recovered = C.recoverSave(store.get(KEY), store.get(BACKUP_KEY));
 var state = recovered.state;
 if (recovered.source === 'new') {
   for (var i = 0; i < LEGACY_KEYS.length; i++) {
-    var legacy = C.parseSave(localStorage.getItem(LEGACY_KEYS[i]));
+    var legacy = C.parseSave(store.get(LEGACY_KEYS[i]));
     if (legacy.ok) { state = legacy.state; break; }
   }
 }
 function persist() {
-  var prev = localStorage.getItem(KEY);
-  if (prev && C.parseSave(prev).ok) localStorage.setItem(BACKUP_KEY, prev);
-  localStorage.setItem(KEY, C.serialize(state));
+  var prev = store.get(KEY);
+  if (prev && C.parseSave(prev).ok) store.set(BACKUP_KEY, prev);
+  return store.set(KEY, C.serialize(state));
 }
-var tab = 'build', last = Date.now(), lastPanelHtml = '', lastCrisisHtml = '';
+var tab = 'build', last = Date.now(), lastPanelHtml = '', lastCrisisHtml = '', selectedZone = null;
 var $ = function (id) { return document.getElementById(id); };
-function fmt(n) { return Math.floor(n).toLocaleString(); }
+function fmt(n) {
+  n = Math.floor(n);
+  if (n >= 100000000) return (n / 100000000).toFixed(1) + '亿';
+  if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+  return n.toLocaleString();
+}
 function costText(c) { return Object.keys(c).map(function (k) { return k + ' ' + fmt(c[k]); }).join(' · ') || '免费'; }
 function lockText(a) {
   if (a.ok) return '';
@@ -42,8 +54,12 @@ function crisisHtml() {
       c.text + '<small>恢复：' + c.recovery + '</small></div>';
   }).join('');
   if (!state.won) {
+    var harvestReady = (state.buildings.farm || 0) >= 1 &&
+      state.playTimeSec >= ((state.crises && state.crises.harvestReadyAt) || 0) &&
+      C.energyInfo(state).stored >= 50;
     html += '<div class="crisis-actions">' +
-      '<button data-crisis="emergency-harvest">🌾 紧急采收（储能-50→食物+120）</button>' +
+      '<button data-crisis="emergency-harvest"' + (harvestReady ? '' : ' disabled') +
+      '>🌾 紧急采收 储能-50→食物+120（冷却5分钟）</button>' +
       '<button data-crisis="load-shed">' + (state.loadShed ? '💡 关闭限电模式' : '🔌 开启限电模式') + '</button></div>';
   }
   return html;
@@ -60,12 +76,35 @@ function mapHtml() {
     var a = C.zoneAvailable(state, z.id);
     var done = state.explored[z.id] > 0;
     var cls = 'cell terrain-' + (z.map.terrain || 'plain') + (done ? ' done' : a.ok ? ' open' : ' locked');
-    html += '<button class="' + cls + '" data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') +
+    /* Map cells only select/inspect (1.0.1): tapping a cell must not
+       spend thousands of food by accident; exploring is the explicit
+       card button below. */
+    html += '<button class="' + cls + (selectedZone === z.id ? ' selected' : '') +
+      '" data-map-zone="' + z.id + '" aria-label="' + z.name + '"' +
       ' title="' + z.name + '">' + z.map.icon + '<small>' + (done ? '✓' : a.ok ? '!' : '🔒') + '</small></button>';
   }
   var exploredCount = C.ZONES.filter(function (z) { return state.explored[z.id] > 0; }).length;
+  var sel = C.ZONES.filter(function (z) { return z.id === selectedZone; })[0];
+  var note = sel ? sel.map.icon + ' ' + sel.name + '：' + (sel.desc || '') +
+      '（消耗 ' + costText(C.zoneCost(state, sel)) + ' · 奖励 ' + costText(sel.reward) +
+      (state.explored[sel.id] ? ' · 已探索 ×' + state.explored[sel.id] : '') +
+      '）点下方卡片按钮出发探索'
+    : '点亮的格子是去过的地方，闪烁的可以出发；点格子查看区域';
   return html + '</div><p class="map-note">已探索 ' + exploredCount + '/' + C.ZONES.length +
-    ' 个区域 · 点亮的格子是去过的地方，闪烁的可以出发</p>';
+    ' 个区域 · ' + note + '</p>';
+}
+var MOD_LABELS = { farmRate: '农场产量', minerRate: '采矿产量', allRate: '全部产量',
+  solarProduction: '太阳能出力', consumption: '设施耗能', foodUse: '食物消耗',
+  exploreFoodDiscount: '探索食物消耗', scavenge: '搜刮收益', dataRate: '数据产量' };
+function choiceEffectText(choice) {
+  var eff = choice.effect || {}, parts = [];
+  for (var k in eff.resources || {})
+    parts.push(k + ' ' + (eff.resources[k] > 0 ? '+' : '') + fmt(eff.resources[k]));
+  if (eff.crew) parts.push('船员 +' + eff.crew);
+  var mod = eff.flag && C.STORY_MODS[eff.flag];
+  if (mod) for (var m in mod)
+    parts.push('长期：' + (MOD_LABELS[m] || m) + ' ×' + mod[m]);
+  return parts.length ? parts.join(' · ') : '无即时资源变化';
 }
 function storyHtml() {
   var html = '';
@@ -76,7 +115,8 @@ function storyHtml() {
       '<small>' + ch.text + '</small></div></div>';
     ch.choices.forEach(function (choice) {
       var afford = C.canAfford(state, C.choiceCost(choice));
-      html += '<div class="card"><div>' + choice.label + '</div>' +
+      html += '<div class="card"><div>' + choice.label +
+        '<small>' + choiceEffectText(choice) + (afford ? '' : ' · 资源不足') + '</small></div>' +
         '<button data-story="' + ch.id + '" data-choice="' + choice.id + '"' +
         (afford && !state.won ? '' : ' disabled') + '>选择</button></div>';
     });
@@ -115,7 +155,7 @@ function render() {
   var html = '';
   if (state.won) {
     var mins = Math.floor((state.wonAt || state.playTimeSec) / 60);
-    html += '<div class="card victory"><div>🎉 方舟启航！Demo 1.0 通关' +
+    html += '<div class="card victory"><div>🎉 方舟启航！Demo 1.0.1 通关' +
       '<small>用时约 ' + Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分 · 船员 ' + state.crew +
       ' · 故事抉择 ' + Object.keys(state.story || {}).length + '/' + C.STORY.length +
       ' · 日志 ' + C.logsUnlocked(state).length + '/' + C.LOGS.length +
@@ -186,6 +226,7 @@ document.addEventListener('click', function (e) {
   if (b.dataset.tab) { tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); }); }
   if (b.dataset.build) C.build(state, b.dataset.build);
   if (b.dataset.repair) C.repairFault(state, b.dataset.repair);
+  if (b.dataset.mapZone) selectedZone = b.dataset.mapZone;
   if (b.dataset.zone) { C.explore(state, b.dataset.zone); if (state.lastEvent) $('msg').textContent = state.lastEvent.text; }
   if (b.dataset.tech) C.research(state, b.dataset.tech);
   if (b.dataset.ark) C.repairArk(state, b.dataset.ark);
@@ -195,11 +236,11 @@ document.addEventListener('click', function (e) {
   }
   if (b.dataset.crisis) {
     var cr = C.crisisAction(state, b.dataset.crisis);
-    $('msg').textContent = cr.ok ? '危机应对已执行' : '无法执行：' + cr.reason;
+    $('msg').textContent = cr.ok ? '危机应对已执行' : cr.reason === 'cooldown' ? '紧急采收冷却中，还需约 ' + cr.readyInSec + ' 秒' : '无法执行：' + cr.reason;
   }
-  if (b.id === 'save') { persist(); $('msg').textContent = '已存档 ' + new Date().toLocaleTimeString(); }
+  if (b.id === 'save') { $('msg').textContent = persist() ? '已存档 ' + new Date().toLocaleTimeString() : '存档失败：浏览器存储不可用'; }
   if (b.id === 'reset' && confirm('确定重置存档？')) {
-    [KEY, BACKUP_KEY].concat(LEGACY_KEYS).forEach(function (k) { localStorage.removeItem(k); });
+    [KEY, BACKUP_KEY].concat(LEGACY_KEYS).forEach(function (k) { store.remove(k); });
     state = C.newState();
   }
   C.claimQuests(state); render();
@@ -210,4 +251,5 @@ setInterval(function () {
 }, 1000);
 setInterval(persist, 10000);
 window.addEventListener('beforeunload', persist);
+document.addEventListener('visibilitychange', function () { if (document.hidden) persist(); });
 render();
