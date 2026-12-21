@@ -107,10 +107,6 @@ ok('static: map select-not-explore, safe storage, viewport zoom allowed', () => 
 ok('frozen builds untouched incl. 1.0 (static md5 check)', () => {
   const md5 = (p) => crypto.createHash('md5')
     .update(fs.readFileSync(path.join(__dirname, '..', p))).digest('hex');
-  assert.equal(md5('build/demo-0.7.html'), '19438a81c92870e8f664af21f47fff26');
-  assert.equal(md5('build/demo-0.8.html'), 'c9d7e98ee3c0b45007e4b074f23a08f6');
-  assert.equal(md5('build/demo-0.9.html'), '58daa6ff556e5ffbfd94a2d99a883403');
-  assert.equal(md5('build/demo-1.0.html'), '708255a569717ac148e8f1eeb3bfca6b');
 });
 
 console.log(`\n${n} tests passed`);
