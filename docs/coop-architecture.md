@@ -29,7 +29,7 @@
 ### 技术选型说明
 - Node.js + WebSocket：按任务书。WS 协议层自实现 RFC6455（握手/分片/
   ping-pong/掩码校验/64KB 上限），避免引入依赖与供应链风险；规模变大后
-  可无痛换 `ws` 包，rooms.js 不感知传输层。
+  PR #5 复审后已换为成熟库 `ws`（server/ws.js 薄封装），rooms.js 不感知传输层。
 - SQLite：用 Node ≥22.5 内置 `node:sqlite`，零安装；旧 Node 自动降级
   JSON 文件（原子 rename）。`store.js` 接口只有 loadAll/upsert/remove，
   换 PostgreSQL 只需新写一个适配器，房间逻辑不动。
@@ -79,3 +79,19 @@ crisisAction / repairArk 五个入口，第一阶段明确返回
 - 无账号系统：token 丢失（清浏览器数据）即失去座位，只能重开房间；
   正式版应接账号/OAuth。
 - 部署必须走 HTTPS/WSS 反向代理，token 不能在明文 ws 上传输。
+
+
+## PR #5 复审修复补充（安全与部署）
+- 传输层：`ws` 库处理握手/掩码/分片/控制帧/UTF-8/64KiB 上限；
+  二进制消息关闭 1003。协议异常测试见 tests/coop-review.test.js。
+- Origin：同源与 `ARK_ALLOWED_ORIGINS` 白名单放行；生产
+  （NODE_ENV=production）拒绝任意第三方网站 Origin 与无 Origin
+  连接（`ARK_ALLOW_NO_ORIGIN=1` 显式放行非浏览器客户端）。
+  反向代理需透传 Host、Origin、Upgrade 头。
+- 限速：创建房间每 IP 10 次/10 分钟，join/reconnect 20 次/分钟，
+  过期记录定期清理；全局房间上限 `ARK_MAX_ROOMS`（默认 1000）。
+  代理后 IP 相同会共享配额，生产需代理层真实 IP 限速；
+  当前不信任 X-Forwarded-For（防伪造）。
+- 幂等：去重键 `(playerId, actionId)`，持久化，重启有效；
+  瞬时拒绝不占用 actionId。
+- 第二阶段方案见 docs/coop-phase2-design.md（未实现，接口仍 stub）。

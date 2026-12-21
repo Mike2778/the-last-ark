@@ -1,5 +1,17 @@
 # 版本记录
 
+## 双人合作第一阶段 PR #5 复审修复 — 2026-12-21（coop-phase1，未合并）
+- WebSocket 自实现 RFC6455 替换为成熟库 ws@^8.23.4（npm install 后启动）
+- 房间创建限速（每 IP 10 次/10 分钟）+ 全局房间/连接上限，
+  过期 IP 限速记录定期清理
+- Origin 白名单：同源与 ARK_ALLOWED_ORIGINS 放行，生产拒绝
+  任意第三方网站与无 Origin 连接
+- actionId 去重改为 (playerId, actionId) 组合；瞬时拒绝不占用 id
+- 新增 tests/coop-review.test.js 20 项（协议异常/Origin/限速/
+  组合幂等/并发竞态/重启幂等）；全量 npm test 13 文件 119 项全绿
+- 第二阶段仅设计文档 docs/coop-phase2-design.md，接口仍为 stub
+- 报告：docs/coop-review-fix-report.md；真机/公网未测试
+
 ## 双人合作第一阶段 — 2026-12-21（分支 coop-phase1，待审查）
 - 服务器权威联机：Node 零依赖 HTTP+WebSocket（自实现 RFC6455）、
   房间邀请码（8 位 crypto 随机）、最多 2 人、双方准备开始
