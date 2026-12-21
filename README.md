@@ -23,4 +23,4 @@ node scripts/simulate.js  # 数值模拟
 - Noah：游戏总设计、玩法/数值/剧情、代码审查
 - Muse：工程执行、测试、版本提交（Git/PR）
 
-当前版本：Demo 0.9（分支 demo-0.9，见 docs/CHANGELOG.md）
+当前版本：Demo 1.0（分支 demo-1.0，见 docs/CHANGELOG.md；系统说明 docs/demo-1.0-systems.md）

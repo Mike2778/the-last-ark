@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>最后的方舟 The Last Ark · Demo 0.9</title>
+<title>最后的方舟 The Last Ark · Demo 1.0</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0 auto;max-width:480px;padding:12px;padding-bottom:env(safe-area-inset-bottom);
@@ -23,15 +23,33 @@ footer{display:flex;gap:6px;align-items:center;margin-top:12px}#msg{font-size:12
 .crisis.active{border-color:#e62d4d;background:#3a1020}
 .crisis small{display:block;opacity:.8}
 h2{font-size:15px;margin:14px 0 4px}
+#tabs{grid-template-columns:repeat(3,1fr)}
+.map{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:8px 0}
+.map .cell{min-height:48px;padding:2px;font-size:18px;line-height:1.1;border:2px solid #223;background:#101736;position:relative}
+.map .cell small{display:block;font-size:10px}
+.map .cell.empty{background:#0d1330;border-color:#18204a}
+.map .cell.locked{opacity:.45}
+.map .cell.done{border-color:#2de2e6;background:#173a4d}
+.map .cell.open{border-color:#e6c22d;animation:pulse 1.2s infinite alternate}
+@keyframes pulse{from{box-shadow:0 0 0 0 rgba(230,194,45,.0)}to{box-shadow:0 0 0 3px rgba(230,194,45,.55)}}
+.terrain-desert{background:#4d3a17}.terrain-rad{background:#2d4d17}.terrain-ruin{background:#33334d}
+.terrain-cave{background:#1d1030}.terrain-ark{background:#4d173a}.terrain-wreck{background:#3d2a17}
+.terrain-lab{background:#173a3d}.terrain-hill{background:#274d2d}.terrain-plain{background:#2d3d17}
+.map-note{font-size:12px;opacity:.8;margin:4px 0 10px}
+.crisis-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0}
+.crisis-actions button{font-size:13px;padding:6px}
+.card.story{border-color:#e6c22d}
+.card.victory{border-color:#2de2e6;background:#173a4d}
+@media (max-width:360px){.map .cell{font-size:15px;min-height:44px}}
 
 </style></head>
 <body>
-<header><h1>🚀 最后的方舟</h1><p>Demo 0.9 · 像素科幻生存增量</p></header>
+<header><h1>🚀 最后的方舟</h1><p>Demo 1.0 · 像素科幻生存增量</p></header>
 <section id="res" aria-label="资源"></section>
 <p id="stage"></p><section id="crisis" aria-label="危机状态"></section>
 <button id="scavenge">⛏️ 搜刮废料</button>
 <nav id="tabs">
-  <button data-tab="build" class="on">建造</button><button data-tab="explore">探索</button><button data-tab="quests">任务</button><button data-tab="tech">科技</button><button data-tab="ark">方舟</button>
+  <button data-tab="build" class="on">建造</button><button data-tab="explore">探索</button><button data-tab="quests">任务</button><button data-tab="tech">科技</button><button data-tab="ark">方舟</button><button data-tab="story">故事</button>
 </nav>
 <main id="panel"></main>
 <footer><button id="save">💾 存档</button><button id="reset">🗑️ 重置</button><span id="msg"></span></footer>
@@ -166,7 +184,7 @@ h2{font-size:15px;margin:14px 0 4px}
   "zones": [
     {
       "id": "dock",
-      "name": "残骸码头",
+      "name": "坠毁区·残骸码头",
       "cost": {
         "food": 0
       },
@@ -264,7 +282,16 @@ h2{font-size:15px;margin:14px 0 4px}
             "data": 30
           }
         }
-      ]
+      ],
+      "desc": "方舟坠毁的残骸散落一地，最初的补给来源。",
+      "danger": 0,
+      "route": "废料/食物",
+      "map": {
+        "x": 0,
+        "y": 3,
+        "icon": "🏚️",
+        "terrain": "wreck"
+      }
     },
     {
       "id": "wasteland",
@@ -304,20 +331,20 @@ h2{font-size:15px;margin:14px 0 4px}
           }
         },
         {
-          "id": "ev_ruins_cache",
+          "id": "ev_waste_ruins",
           "type": "ruins",
-          "weight": 15,
+          "weight": 12,
           "once": true,
-          "text": "废墟深处藏着旧时代补给（一次性）",
+          "text": "荒原地窖藏着旧补给（一次性）",
           "reward": {
-            "scrap": 300,
-            "food": 200
+            "scrap": 250,
+            "food": 150
           }
         },
         {
           "id": "ev_damage",
           "type": "damage",
-          "weight": 12,
+          "weight": 10,
           "once": false,
           "text": "设备被坠落残骸砸坏，需要维修",
           "effect": "fault"
@@ -333,7 +360,7 @@ h2{font-size:15px;margin:14px 0 4px}
         {
           "id": "ev_storm",
           "type": "environment",
-          "weight": 10,
+          "weight": 12,
           "once": false,
           "text": "尘暴逼近，太阳能出力下降",
           "effect": "storm"
@@ -349,23 +376,106 @@ h2{font-size:15px;margin:14px 0 4px}
           }
         },
         {
-          "id": "ev_tech_data",
+          "id": "ev_data",
           "type": "tech",
           "weight": 12,
-          "once": true,
-          "text": "回收到稀有科技数据（一次性）",
+          "once": false,
+          "text": "下载到一段研究数据",
           "reward": {
-            "data": 120
+            "data": 30
+          }
+        }
+      ],
+      "desc": "可重复搜寻的荒原，收益递减，偶有幸存者。",
+      "danger": 1,
+      "route": "废料（可重复）",
+      "map": {
+        "x": 1,
+        "y": 2,
+        "icon": "🌾",
+        "terrain": "plain"
+      }
+    },
+    {
+      "id": "desert",
+      "name": "荒漠",
+      "desc": "风沙漫天的荒漠，废料丰富但尘暴频发。",
+      "danger": 2,
+      "route": "废料（可重复·高风险）",
+      "map": {
+        "x": 2,
+        "y": 4,
+        "icon": "🌵",
+        "terrain": "desert"
+      },
+      "cost": {
+        "food": 15
+      },
+      "reward": {
+        "scrap": 30
+      },
+      "requires": [
+        "dock"
+      ],
+      "repeatable": true,
+      "maxCompletions": 9999,
+      "cooldownSec": 90,
+      "diminishing": 0.25,
+      "events": [
+        {
+          "id": "ev_desert_scrap",
+          "type": "resource",
+          "weight": 30,
+          "once": false,
+          "text": "沙丘下埋着运输车残骸",
+          "reward": {
+            "scrap": 70
+          }
+        },
+        {
+          "id": "ev_storm",
+          "type": "environment",
+          "weight": 22,
+          "once": false,
+          "text": "荒漠尘暴逼近，太阳能出力下降",
+          "effect": "storm"
+        },
+        {
+          "id": "ev_desert_oasis",
+          "type": "ruins",
+          "weight": 10,
+          "once": true,
+          "text": "发现地下水窖与补给（一次性）",
+          "reward": {
+            "food": 250
+          }
+        },
+        {
+          "id": "ev_damage",
+          "type": "damage",
+          "weight": 12,
+          "once": false,
+          "text": "风沙灌入设备导致故障",
+          "effect": "fault"
+        },
+        {
+          "id": "ev_food_spoil",
+          "type": "environment",
+          "weight": 10,
+          "once": false,
+          "text": "高温让部分食物变质",
+          "loss": {
+            "food": 60
           }
         },
         {
           "id": "ev_data",
           "type": "tech",
-          "weight": 15,
+          "weight": 8,
           "once": false,
           "text": "下载到一段研究数据",
           "reward": {
-            "data": 30
+            "data": 20
           }
         }
       ]
@@ -388,78 +498,60 @@ h2{font-size:15px;margin:14px 0 4px}
       "cooldownSec": 0,
       "events": [
         {
-          "id": "ev_scrap_cache",
-          "type": "resource",
-          "weight": 30,
-          "once": false,
-          "text": "发现废料堆",
-          "reward": {
-            "scrap": 40
-          }
-        },
-        {
-          "id": "ev_food_cache",
-          "type": "resource",
+          "id": "ev_reactor_core",
+          "type": "tech",
           "weight": 20,
-          "once": false,
-          "text": "找到密封食物箱",
+          "once": true,
+          "text": "回收反应堆控制核心数据（一次性）",
           "reward": {
-            "food": 60
+            "data": 200
           }
         },
         {
-          "id": "ev_ruins_cache",
-          "type": "ruins",
-          "weight": 15,
-          "once": true,
-          "text": "废墟深处藏着旧时代补给（一次性）",
+          "id": "ev_rad_scrap",
+          "type": "resource",
+          "weight": 25,
+          "once": false,
+          "text": "回收耐辐射合金",
           "reward": {
-            "scrap": 300,
-            "food": 200
+            "scrap": 150
           }
         },
         {
           "id": "ev_damage",
           "type": "damage",
-          "weight": 12,
+          "weight": 18,
           "once": false,
-          "text": "设备被坠落残骸砸坏，需要维修",
+          "text": "辐射干扰导致设施故障",
           "effect": "fault"
-        },
-        {
-          "id": "ev_survivor",
-          "type": "survivor",
-          "weight": 8,
-          "once": true,
-          "text": "救出一名幸存者，加入搜刮队（一次性）",
-          "effect": "crew"
         },
         {
           "id": "ev_storm",
           "type": "environment",
-          "weight": 10,
+          "weight": 8,
           "once": false,
           "text": "尘暴逼近，太阳能出力下降",
           "effect": "storm"
         },
         {
-          "id": "ev_food_spoil",
+          "id": "ev_rad_food",
           "type": "environment",
-          "weight": 8,
+          "weight": 12,
           "once": false,
-          "text": "部分食物受潮变质",
+          "text": "辐射污染了一批食物",
           "loss": {
-            "food": 50
+            "food": 150
           }
         },
         {
-          "id": "ev_tech_data",
-          "type": "tech",
+          "id": "ev_reactor_ruins",
+          "type": "ruins",
           "weight": 12,
           "once": true,
-          "text": "回收到稀有科技数据（一次性）",
+          "text": "反应堆掩体里有战前补给（一次性）",
           "reward": {
-            "data": 120
+            "food": 300,
+            "scrap": 200
           }
         },
         {
@@ -469,8 +561,104 @@ h2{font-size:15px;margin:14px 0 4px}
           "once": false,
           "text": "下载到一段研究数据",
           "reward": {
-            "data": 30
+            "data": 60
           }
+        }
+      ],
+      "desc": "泄漏的反应堆区，辐射会增加食物消耗。",
+      "danger": 3,
+      "route": "数据/废料",
+      "map": {
+        "x": 3,
+        "y": 1,
+        "icon": "☢️",
+        "terrain": "rad"
+      }
+    },
+    {
+      "id": "research",
+      "name": "废弃研究站",
+      "desc": "旧文明研究站，数据丰富，需要研究舱支持。",
+      "danger": 1,
+      "route": "数据",
+      "map": {
+        "x": 4,
+        "y": 3,
+        "icon": "🔬",
+        "terrain": "lab"
+      },
+      "cost": {
+        "food": 800
+      },
+      "reward": {
+        "data": 150,
+        "scrap": 100
+      },
+      "requires": [
+        "reactor"
+      ],
+      "questRequires": [
+        "q_lab"
+      ],
+      "repeatable": false,
+      "maxCompletions": 1,
+      "cooldownSec": 0,
+      "events": [
+        {
+          "id": "ev_research_data",
+          "type": "tech",
+          "weight": 30,
+          "once": true,
+          "text": "研究站主服务器数据完整回收（一次性）",
+          "reward": {
+            "data": 400
+          }
+        },
+        {
+          "id": "ev_data",
+          "type": "tech",
+          "weight": 25,
+          "once": false,
+          "text": "下载到一段研究数据",
+          "reward": {
+            "data": 100
+          }
+        },
+        {
+          "id": "ev_scrap_cache",
+          "type": "resource",
+          "weight": 15,
+          "once": false,
+          "text": "发现废料堆",
+          "reward": {
+            "scrap": 150
+          }
+        },
+        {
+          "id": "ev_damage",
+          "type": "damage",
+          "weight": 10,
+          "once": false,
+          "text": "实验室设备短路波及基地",
+          "effect": "fault"
+        },
+        {
+          "id": "ev_research_ruins",
+          "type": "ruins",
+          "weight": 12,
+          "once": true,
+          "text": "冷库里有保存完好的补给（一次性）",
+          "reward": {
+            "food": 400
+          }
+        },
+        {
+          "id": "ev_storm",
+          "type": "environment",
+          "weight": 8,
+          "once": false,
+          "text": "尘暴逼近，太阳能出力下降",
+          "effect": "storm"
         }
       ]
     },
@@ -492,34 +680,34 @@ h2{font-size:15px;margin:14px 0 4px}
       "cooldownSec": 0,
       "events": [
         {
+          "id": "ev_ruins_cache2",
+          "type": "ruins",
+          "weight": 18,
+          "once": true,
+          "text": "商场金库里有旧时代补给（一次性）",
+          "reward": {
+            "scrap": 600,
+            "food": 300
+          }
+        },
+        {
           "id": "ev_scrap_cache",
           "type": "resource",
-          "weight": 30,
+          "weight": 25,
           "once": false,
           "text": "发现废料堆",
           "reward": {
-            "scrap": 40
+            "scrap": 120
           }
         },
         {
           "id": "ev_food_cache",
           "type": "resource",
-          "weight": 20,
+          "weight": 15,
           "once": false,
           "text": "找到密封食物箱",
           "reward": {
-            "food": 60
-          }
-        },
-        {
-          "id": "ev_ruins_cache",
-          "type": "ruins",
-          "weight": 15,
-          "once": true,
-          "text": "废墟深处藏着旧时代补给（一次性）",
-          "reward": {
-            "scrap": 300,
-            "food": 200
+            "food": 150
           }
         },
         {
@@ -527,15 +715,15 @@ h2{font-size:15px;margin:14px 0 4px}
           "type": "damage",
           "weight": 12,
           "once": false,
-          "text": "设备被坠落残骸砸坏，需要维修",
+          "text": "塌方砸坏了设备",
           "effect": "fault"
         },
         {
-          "id": "ev_survivor",
+          "id": "ev_survivor2",
           "type": "survivor",
           "weight": 8,
           "once": true,
-          "text": "救出一名幸存者，加入搜刮队（一次性）",
+          "text": "废墟里救出第二名幸存者（一次性）",
           "effect": "crew"
         },
         {
@@ -547,36 +735,35 @@ h2{font-size:15px;margin:14px 0 4px}
           "effect": "storm"
         },
         {
-          "id": "ev_food_spoil",
-          "type": "environment",
-          "weight": 8,
-          "once": false,
-          "text": "部分食物受潮变质",
-          "loss": {
-            "food": 50
-          }
-        },
-        {
           "id": "ev_tech_data",
           "type": "tech",
-          "weight": 12,
+          "weight": 14,
           "once": true,
           "text": "回收到稀有科技数据（一次性）",
           "reward": {
-            "data": 120
+            "data": 250
           }
         },
         {
           "id": "ev_data",
           "type": "tech",
-          "weight": 15,
+          "weight": 14,
           "once": false,
           "text": "下载到一段研究数据",
           "reward": {
-            "data": 30
+            "data": 80
           }
         }
-      ]
+      ],
+      "desc": "旧文明城市废墟，藏着补给与真相。",
+      "danger": 2,
+      "route": "废料/数据",
+      "map": {
+        "x": 5,
+        "y": 2,
+        "icon": "🏙️",
+        "terrain": "ruin"
+      }
     },
     {
       "id": "comms",
@@ -598,79 +785,145 @@ h2{font-size:15px;margin:14px 0 4px}
       "cooldownSec": 0,
       "events": [
         {
+          "id": "ev_comms_data",
+          "type": "tech",
+          "weight": 25,
+          "once": true,
+          "text": "恢复通讯协议数据（一次性）",
+          "reward": {
+            "data": 300
+          }
+        },
+        {
+          "id": "ev_data",
+          "type": "tech",
+          "weight": 25,
+          "once": false,
+          "text": "下载到一段研究数据",
+          "reward": {
+            "data": 100
+          }
+        },
+        {
           "id": "ev_scrap_cache",
           "type": "resource",
-          "weight": 30,
+          "weight": 15,
           "once": false,
           "text": "发现废料堆",
           "reward": {
-            "scrap": 40
-          }
-        },
-        {
-          "id": "ev_food_cache",
-          "type": "resource",
-          "weight": 20,
-          "once": false,
-          "text": "找到密封食物箱",
-          "reward": {
-            "food": 60
-          }
-        },
-        {
-          "id": "ev_ruins_cache",
-          "type": "ruins",
-          "weight": 15,
-          "once": true,
-          "text": "废墟深处藏着旧时代补给（一次性）",
-          "reward": {
-            "scrap": 300,
-            "food": 200
+            "scrap": 100
           }
         },
         {
           "id": "ev_damage",
           "type": "damage",
-          "weight": 12,
+          "weight": 10,
           "once": false,
-          "text": "设备被坠落残骸砸坏，需要维修",
+          "text": "天线阵列故障波及基地设备",
           "effect": "fault"
-        },
-        {
-          "id": "ev_survivor",
-          "type": "survivor",
-          "weight": 8,
-          "once": true,
-          "text": "救出一名幸存者，加入搜刮队（一次性）",
-          "effect": "crew"
         },
         {
           "id": "ev_storm",
           "type": "environment",
-          "weight": 10,
+          "weight": 12,
           "once": false,
           "text": "尘暴逼近，太阳能出力下降",
           "effect": "storm"
         },
         {
-          "id": "ev_food_spoil",
-          "type": "environment",
-          "weight": 8,
+          "id": "ev_food_cache",
+          "type": "resource",
+          "weight": 10,
           "once": false,
-          "text": "部分食物受潮变质",
-          "loss": {
-            "food": 50
+          "text": "找到密封食物箱",
+          "reward": {
+            "food": 100
+          }
+        }
+      ],
+      "desc": "恢复通讯的关键设施，林晚的信号来自这里。",
+      "danger": 1,
+      "route": "数据",
+      "map": {
+        "x": 6,
+        "y": 0,
+        "icon": "📡",
+        "terrain": "hill"
+      }
+    },
+    {
+      "id": "underground",
+      "name": "地下遗迹",
+      "desc": "城市之下的古代遗迹，星球秘密的源头。",
+      "danger": 3,
+      "route": "数据/废料（高风险）",
+      "map": {
+        "x": 5,
+        "y": 4,
+        "icon": "🕳️",
+        "terrain": "cave"
+      },
+      "cost": {
+        "food": 3000
+      },
+      "reward": {
+        "data": 300,
+        "scrap": 800
+      },
+      "requires": [
+        "ruins"
+      ],
+      "questRequires": [
+        "q_bridge"
+      ],
+      "repeatable": false,
+      "maxCompletions": 1,
+      "cooldownSec": 0,
+      "events": [
+        {
+          "id": "ev_under_truth",
+          "type": "tech",
+          "weight": 30,
+          "once": true,
+          "text": "遗迹壁画揭示方舟的真正使命（一次性）",
+          "reward": {
+            "data": 600
           }
         },
         {
-          "id": "ev_tech_data",
-          "type": "tech",
-          "weight": 12,
+          "id": "ev_under_cache",
+          "type": "ruins",
+          "weight": 20,
           "once": true,
-          "text": "回收到稀有科技数据（一次性）",
+          "text": "遗迹宝库藏着大量补给（一次性）",
           "reward": {
-            "data": 120
+            "scrap": 1000,
+            "food": 500
           }
+        },
+        {
+          "id": "ev_damage",
+          "type": "damage",
+          "weight": 15,
+          "once": false,
+          "text": "遗迹机关损坏了设备",
+          "effect": "fault"
+        },
+        {
+          "id": "ev_survivor3",
+          "type": "survivor",
+          "weight": 8,
+          "once": true,
+          "text": "遗迹深处救出守墓人后裔（一次性）",
+          "effect": "crew"
+        },
+        {
+          "id": "ev_storm",
+          "type": "environment",
+          "weight": 8,
+          "once": false,
+          "text": "尘暴逼近，太阳能出力下降",
+          "effect": "storm"
         },
         {
           "id": "ev_data",
@@ -679,7 +932,7 @@ h2{font-size:15px;margin:14px 0 4px}
           "once": false,
           "text": "下载到一段研究数据",
           "reward": {
-            "data": 30
+            "data": 150
           }
         }
       ]
@@ -701,34 +954,33 @@ h2{font-size:15px;margin:14px 0 4px}
       "cooldownSec": 0,
       "events": [
         {
-          "id": "ev_scrap_cache",
-          "type": "resource",
-          "weight": 30,
-          "once": false,
-          "text": "发现废料堆",
+          "id": "ev_bridge_data",
+          "type": "tech",
+          "weight": 25,
+          "once": true,
+          "text": "舰桥导航数据库完整回收（一次性）",
           "reward": {
-            "scrap": 40
+            "data": 500
           }
         },
         {
-          "id": "ev_food_cache",
+          "id": "ev_data",
+          "type": "tech",
+          "weight": 20,
+          "once": false,
+          "text": "下载到一段研究数据",
+          "reward": {
+            "data": 150
+          }
+        },
+        {
+          "id": "ev_scrap_cache",
           "type": "resource",
           "weight": 20,
           "once": false,
-          "text": "找到密封食物箱",
+          "text": "发现废料堆",
           "reward": {
-            "food": 60
-          }
-        },
-        {
-          "id": "ev_ruins_cache",
-          "type": "ruins",
-          "weight": 15,
-          "once": true,
-          "text": "废墟深处藏着旧时代补给（一次性）",
-          "reward": {
-            "scrap": 300,
-            "food": 200
+            "scrap": 300
           }
         },
         {
@@ -736,56 +988,38 @@ h2{font-size:15px;margin:14px 0 4px}
           "type": "damage",
           "weight": 12,
           "once": false,
-          "text": "设备被坠落残骸砸坏，需要维修",
+          "text": "舰桥设备短路波及基地",
           "effect": "fault"
         },
         {
-          "id": "ev_survivor",
-          "type": "survivor",
-          "weight": 8,
+          "id": "ev_bridge_ruins",
+          "type": "ruins",
+          "weight": 12,
           "once": true,
-          "text": "救出一名幸存者，加入搜刮队（一次性）",
-          "effect": "crew"
+          "text": "船长储物柜里有补给（一次性）",
+          "reward": {
+            "food": 400,
+            "scrap": 300
+          }
         },
         {
           "id": "ev_storm",
           "type": "environment",
-          "weight": 10,
+          "weight": 8,
           "once": false,
           "text": "尘暴逼近，太阳能出力下降",
           "effect": "storm"
-        },
-        {
-          "id": "ev_food_spoil",
-          "type": "environment",
-          "weight": 8,
-          "once": false,
-          "text": "部分食物受潮变质",
-          "loss": {
-            "food": 50
-          }
-        },
-        {
-          "id": "ev_tech_data",
-          "type": "tech",
-          "weight": 12,
-          "once": true,
-          "text": "回收到稀有科技数据（一次性）",
-          "reward": {
-            "data": 120
-          }
-        },
-        {
-          "id": "ev_data",
-          "type": "tech",
-          "weight": 15,
-          "once": false,
-          "text": "下载到一段研究数据",
-          "reward": {
-            "data": 30
-          }
         }
-      ]
+      ],
+      "desc": "方舟舰桥，导航数据与船长日志在此。",
+      "danger": 2,
+      "route": "数据",
+      "map": {
+        "x": 7,
+        "y": 1,
+        "icon": "🛸",
+        "terrain": "wreck"
+      }
     },
     {
       "id": "ark",
@@ -807,91 +1041,63 @@ h2{font-size:15px;margin:14px 0 4px}
       "cooldownSec": 0,
       "events": [
         {
-          "id": "ev_scrap_cache",
-          "type": "resource",
-          "weight": 30,
-          "once": false,
-          "text": "发现废料堆",
-          "reward": {
-            "scrap": 40
-          }
-        },
-        {
-          "id": "ev_food_cache",
-          "type": "resource",
-          "weight": 20,
-          "once": false,
-          "text": "找到密封食物箱",
-          "reward": {
-            "food": 60
-          }
-        },
-        {
-          "id": "ev_ruins_cache",
-          "type": "ruins",
-          "weight": 15,
-          "once": true,
-          "text": "废墟深处藏着旧时代补给（一次性）",
-          "reward": {
-            "scrap": 300,
-            "food": 200
-          }
-        },
-        {
-          "id": "ev_damage",
-          "type": "damage",
-          "weight": 12,
-          "once": false,
-          "text": "设备被坠落残骸砸坏，需要维修",
-          "effect": "fault"
-        },
-        {
-          "id": "ev_survivor",
-          "type": "survivor",
-          "weight": 8,
-          "once": true,
-          "text": "救出一名幸存者，加入搜刮队（一次性）",
-          "effect": "crew"
-        },
-        {
-          "id": "ev_storm",
-          "type": "environment",
-          "weight": 10,
-          "once": false,
-          "text": "尘暴逼近，太阳能出力下降",
-          "effect": "storm"
-        },
-        {
-          "id": "ev_food_spoil",
-          "type": "environment",
-          "weight": 8,
-          "once": false,
-          "text": "部分食物受潮变质",
-          "loss": {
-            "food": 50
-          }
-        },
-        {
-          "id": "ev_tech_data",
+          "id": "ev_ark_data",
           "type": "tech",
-          "weight": 12,
+          "weight": 30,
           "once": true,
-          "text": "回收到稀有科技数据（一次性）",
+          "text": "方舟核心AI交出启动密钥数据（一次性）",
           "reward": {
-            "data": 120
+            "data": 800
           }
         },
         {
           "id": "ev_data",
           "type": "tech",
-          "weight": 15,
+          "weight": 20,
           "once": false,
           "text": "下载到一段研究数据",
           "reward": {
-            "data": 30
+            "data": 200
+          }
+        },
+        {
+          "id": "ev_scrap_cache",
+          "type": "resource",
+          "weight": 20,
+          "once": false,
+          "text": "发现废料堆",
+          "reward": {
+            "scrap": 400
+          }
+        },
+        {
+          "id": "ev_damage",
+          "type": "damage",
+          "weight": 10,
+          "once": false,
+          "text": "核心舱能量波动导致设施故障",
+          "effect": "fault"
+        },
+        {
+          "id": "ev_food_cache",
+          "type": "resource",
+          "weight": 12,
+          "once": false,
+          "text": "找到密封食物箱",
+          "reward": {
+            "food": 300
           }
         }
-      ]
+      ],
+      "desc": "方舟核心舱，启动引擎前的最后一站。",
+      "danger": 3,
+      "route": "数据",
+      "map": {
+        "x": 7,
+        "y": 3,
+        "icon": "🚀",
+        "terrain": "ark"
+      }
     }
   ],
   "quests": [
@@ -910,11 +1116,36 @@ h2{font-size:15px;margin:14px 0 4px}
       }
     },
     {
-      "id": "q_dock",
-      "name": "探索残骸码头",
+      "id": "q_scavenge",
+      "name": "手动搜刮 40 次（或采矿机达到 3 台）",
       "stage": 1,
       "requires": [
         "q1"
+      ],
+      "condition": {
+        "type": "any",
+        "conditions": [
+          {
+            "type": "clicks",
+            "gte": 40
+          },
+          {
+            "type": "building",
+            "building": "miner",
+            "gte": 3
+          }
+        ]
+      },
+      "reward": {
+        "food": 15
+      }
+    },
+    {
+      "id": "q_dock",
+      "name": "探索坠毁区·残骸码头",
+      "stage": 1,
+      "requires": [
+        "q_scavenge"
       ],
       "condition": {
         "type": "explored",
@@ -927,7 +1158,7 @@ h2{font-size:15px;margin:14px 0 4px}
     },
     {
       "id": "q_food",
-      "name": "储备 50 食物",
+      "name": "储备 60 食物（支线）",
       "stage": 1,
       "requires": [
         "q_dock"
@@ -935,18 +1166,19 @@ h2{font-size:15px;margin:14px 0 4px}
       "condition": {
         "type": "resource",
         "resource": "food",
-        "gte": 50
+        "gte": 60
       },
       "reward": {
         "scrap": 30
-      }
+      },
+      "optional": true
     },
     {
       "id": "q2",
       "name": "建造采矿机",
       "stage": 2,
       "requires": [
-        "q1"
+        "q_dock"
       ],
       "condition": {
         "type": "building",
@@ -958,11 +1190,27 @@ h2{font-size:15px;margin:14px 0 4px}
       }
     },
     {
+      "id": "q_miners",
+      "name": "采矿机达到 3 台",
+      "stage": 2,
+      "requires": [
+        "q2"
+      ],
+      "condition": {
+        "type": "building",
+        "building": "miner",
+        "gte": 3
+      },
+      "reward": {
+        "scrap": 60
+      }
+    },
+    {
       "id": "q_farm",
       "name": "建造水培农场",
       "stage": 2,
       "requires": [
-        "q2"
+        "q_miners"
       ],
       "condition": {
         "type": "building",
@@ -974,11 +1222,45 @@ h2{font-size:15px;margin:14px 0 4px}
       }
     },
     {
+      "id": "q_wasteland",
+      "name": "探索荒原 3 次",
+      "stage": 2,
+      "requires": [
+        "q_farm"
+      ],
+      "condition": {
+        "type": "explored",
+        "zone": "wasteland",
+        "gte": 3
+      },
+      "reward": {
+        "food": 60,
+        "scrap": 60
+      }
+    },
+    {
+      "id": "q_desert",
+      "name": "探索荒漠 2 次（支线）",
+      "stage": 2,
+      "requires": [
+        "q_dock"
+      ],
+      "condition": {
+        "type": "explored",
+        "zone": "desert",
+        "gte": 2
+      },
+      "reward": {
+        "scrap": 80
+      },
+      "optional": true
+    },
+    {
       "id": "q_solar",
       "name": "太阳能阵列达到 3 座",
       "stage": 2,
       "requires": [
-        "q_farm"
+        "q_wasteland"
       ],
       "condition": {
         "type": "building",
@@ -990,11 +1272,27 @@ h2{font-size:15px;margin:14px 0 4px}
       }
     },
     {
+      "id": "q_battery",
+      "name": "建造储能电池组",
+      "stage": 2,
+      "requires": [
+        "q_solar"
+      ],
+      "condition": {
+        "type": "building",
+        "building": "battery",
+        "gte": 1
+      },
+      "reward": {
+        "data": 20
+      }
+    },
+    {
       "id": "q_lab",
       "name": "建造研究舱",
       "stage": 3,
       "requires": [
-        "q_solar"
+        "q_battery"
       ],
       "condition": {
         "type": "building",
@@ -1022,11 +1320,27 @@ h2{font-size:15px;margin:14px 0 4px}
       }
     },
     {
+      "id": "q_research",
+      "name": "探索废弃研究站",
+      "stage": 3,
+      "requires": [
+        "q3"
+      ],
+      "condition": {
+        "type": "explored",
+        "zone": "research",
+        "gte": 1
+      },
+      "reward": {
+        "data": 80
+      }
+    },
+    {
       "id": "q_comms",
       "name": "恢复通讯（探索通讯塔）",
       "stage": 3,
       "requires": [
-        "q3"
+        "q_research"
       ],
       "condition": {
         "type": "explored",
@@ -1036,6 +1350,38 @@ h2{font-size:15px;margin:14px 0 4px}
       "reward": {
         "data": 100
       }
+    },
+    {
+      "id": "q_crew",
+      "name": "船员达到 2 人（支线）",
+      "stage": 3,
+      "requires": [
+        "q_comms"
+      ],
+      "condition": {
+        "type": "crew",
+        "gte": 2
+      },
+      "reward": {
+        "food": 200
+      },
+      "optional": true
+    },
+    {
+      "id": "q_story",
+      "name": "做出 3 次故事抉择（支线）",
+      "stage": 3,
+      "requires": [
+        "q_lab"
+      ],
+      "condition": {
+        "type": "storyCount",
+        "gte": 3
+      },
+      "reward": {
+        "data": 100
+      },
+      "optional": true
     },
     {
       "id": "q_data",
@@ -1070,11 +1416,28 @@ h2{font-size:15px;margin:14px 0 4px}
       }
     },
     {
+      "id": "q_underground",
+      "name": "探索地下遗迹",
+      "stage": 4,
+      "requires": [
+        "q_bridge"
+      ],
+      "condition": {
+        "type": "explored",
+        "zone": "underground",
+        "gte": 1
+      },
+      "reward": {
+        "data": 200,
+        "scrap": 500
+      }
+    },
+    {
       "id": "q_tech",
       "name": "完成 4 项科技研发",
       "stage": 4,
       "requires": [
-        "q_bridge"
+        "q_underground"
       ],
       "condition": {
         "type": "techCount",
@@ -1113,6 +1476,22 @@ h2{font-size:15px;margin:14px 0 4px}
       "reward": {
         "scrap": 2000
       }
+    },
+    {
+      "id": "q_tech_master",
+      "name": "完成 9 项科技研发（支线）",
+      "stage": 5,
+      "requires": [
+        "q_tech"
+      ],
+      "condition": {
+        "type": "techCount",
+        "gte": 9
+      },
+      "reward": {
+        "scrap": 3000
+      },
+      "optional": true
     },
     {
       "id": "q4",
@@ -1295,6 +1674,62 @@ h2{font-size:15px;margin:14px 0 4px}
         "consumption": 0.8
       },
       "desc": "设施耗能 -20%"
+    },
+    {
+      "id": "survival4",
+      "name": "医疗与生态舱",
+      "branch": "survival",
+      "cost": {
+        "data": 3200,
+        "food": 1000
+      },
+      "requires": {
+        "techs": [
+          "survival3"
+        ]
+      },
+      "effect": {
+        "farmRate": 1.3,
+        "foodUse": 0.75
+      },
+      "desc": "农场产量 +30%，食物消耗 -25%"
+    },
+    {
+      "id": "industrial4",
+      "name": "智能产线",
+      "branch": "industrial",
+      "cost": {
+        "data": 3600,
+        "scrap": 2500
+      },
+      "requires": {
+        "techs": [
+          "industrial3"
+        ]
+      },
+      "effect": {
+        "allRate": 1.2,
+        "consumption": 1.12
+      },
+      "desc": "全部产量 +20%，但耗能 +12%"
+    },
+    {
+      "id": "energy4",
+      "name": "量子储能",
+      "branch": "energy",
+      "cost": {
+        "data": 3400
+      },
+      "requires": {
+        "techs": [
+          "energy3"
+        ]
+      },
+      "effect": {
+        "solarProduction": 1.3,
+        "storageBonus": 300
+      },
+      "desc": "太阳能产能 +30%，储能上限 +300"
     }
   ],
   "arkStages": [
@@ -1394,16 +1829,387 @@ h2{font-size:15px;margin:14px 0 4px}
     "stormSolarFactor": 0.5,
     "faultRepairCost": {
       "scrap": 50
+    },
+    "flareFirstAtSec": 2400,
+    "flareWarnSec": 180,
+    "flareDurationSec": 120,
+    "flareIntervalSec": [
+      2400,
+      3600
+    ],
+    "flareSolarFactor": 0.25,
+    "radiationFoodFactor": 1.5,
+    "emergencyHarvest": {
+      "energyCost": 50,
+      "foodGain": 120
+    },
+    "loadShed": {
+      "consumptionFactor": 0.7,
+      "rateFactor": 0.85
     }
-  }
+  },
+  "story": [
+    {
+      "id": "st_crash",
+      "title": "坠毁之后",
+      "speaker": "守望者（方舟AI）",
+      "trigger": {
+        "quest": "q1"
+      },
+      "text": "方舟坠毁，船员四散。守望者问你：先救人，还是先抢修设备？",
+      "choices": [
+        {
+          "id": "medic",
+          "label": "优先救人（食物 -10，食物消耗 -10%）",
+          "effect": {
+            "resources": {
+              "food": -10
+            },
+            "flag": "medic"
+          }
+        },
+        {
+          "id": "engineer",
+          "label": "优先抢修（废料 +30，采矿 +10%、耗能 +5%）",
+          "effect": {
+            "resources": {
+              "scrap": 30
+            },
+            "flag": "engineer"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_signal",
+      "title": "微弱的求救信号",
+      "speaker": "林晚（通讯员）",
+      "trigger": {
+        "zone": "dock"
+      },
+      "text": "残骸深处传来林晚的求救信号。回应她需要分出食物，但她能加入搜刮队。",
+      "choices": [
+        {
+          "id": "ally",
+          "label": "回应求救（食物 -40，船员 +1，搜刮 +15%）",
+          "effect": {
+            "resources": {
+              "food": -40
+            },
+            "crew": 1,
+            "flag": "ally"
+          }
+        },
+        {
+          "id": "cautious",
+          "label": "先侦察（数据 +40，探索食物消耗 -10%）",
+          "effect": {
+            "resources": {
+              "data": 40
+            },
+            "flag": "cautious"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_water",
+      "title": "水培农场的抉择",
+      "speaker": "老陈（工程师）",
+      "trigger": {
+        "quest": "q_farm"
+      },
+      "text": "老陈说水培系统可以扩建，也可以改成定量配给省食物。",
+      "choices": [
+        {
+          "id": "expand",
+          "label": "扩建水培（废料 -100，农场产量 +15%）",
+          "effect": {
+            "resources": {
+              "scrap": -100
+            },
+            "flag": "expand"
+          }
+        },
+        {
+          "id": "ration",
+          "label": "定量配给（食物消耗 -15%）",
+          "effect": {
+            "flag": "ration"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_reactor_log",
+      "title": "反应堆日志",
+      "speaker": "旧日志",
+      "trigger": {
+        "zone": "reactor"
+      },
+      "text": "日志显示辐射正在扩散。封存辐射区要花废料，利用同位素则能增产但伤身。",
+      "choices": [
+        {
+          "id": "shielded",
+          "label": "封存辐射区（废料 -200，解除辐射，耗能 +5%）",
+          "effect": {
+            "resources": {
+              "scrap": -200
+            },
+            "flag": "shielded"
+          }
+        },
+        {
+          "id": "isotope",
+          "label": "冒险利用同位素（数据 +100，太阳能 +15%、食物消耗 +10%）",
+          "effect": {
+            "resources": {
+              "data": 100
+            },
+            "flag": "isotope"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_comms",
+      "title": "通讯恢复",
+      "speaker": "林晚（通讯员）",
+      "trigger": {
+        "quest": "q_comms"
+      },
+      "text": "通讯塔恢复。广播坐标可能引来幸存者，加密通讯则更安全。",
+      "choices": [
+        {
+          "id": "beacon",
+          "label": "广播坐标（食物 -300，船员 +1）",
+          "effect": {
+            "resources": {
+              "food": -300
+            },
+            "crew": 1,
+            "flag": "beacon"
+          }
+        },
+        {
+          "id": "cipher",
+          "label": "加密通讯（数据 +300，研究速度 +10%）",
+          "effect": {
+            "resources": {
+              "data": 300
+            },
+            "flag": "cipher"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_ruins_truth",
+      "title": "遗迹真相",
+      "speaker": "旧日志",
+      "trigger": {
+        "zone": "ruins"
+      },
+      "text": "城市遗迹的记录表明：这颗星球曾是方舟的补给站，上一批人没有离开。公开真相会提振士气，也会增加消耗。",
+      "choices": [
+        {
+          "id": "truth",
+          "label": "公开真相（搜刮 +20%，食物消耗 +5%）",
+          "effect": {
+            "flag": "truth"
+          }
+        },
+        {
+          "id": "secret",
+          "label": "隐瞒真相（废料 +500）",
+          "effect": {
+            "resources": {
+              "scrap": 500
+            },
+            "flag": "secret"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_ark_choice",
+      "title": "带走什么",
+      "speaker": "守望者（方舟AI）",
+      "trigger": {
+        "ark": "power"
+      },
+      "text": "方舟动力恢复。货舱有限：种子库保未来，数据库保文明。",
+      "choices": [
+        {
+          "id": "seeds",
+          "label": "带走种子库（食物 -500，农场产量 +20%）",
+          "effect": {
+            "resources": {
+              "food": -500
+            },
+            "flag": "seeds"
+          }
+        },
+        {
+          "id": "archive",
+          "label": "带走数据库（废料 -500，研究速度 +20%）",
+          "effect": {
+            "resources": {
+              "scrap": -500
+            },
+            "flag": "archive"
+          }
+        }
+      ]
+    },
+    {
+      "id": "st_launch",
+      "title": "启航前夜",
+      "speaker": "林晚（通讯员）",
+      "trigger": {
+        "ark": "launchReady"
+      },
+      "text": "启动准备完成。林晚问：要不要为后来者留下信标？",
+      "choices": [
+        {
+          "id": "together",
+          "label": "全员登船（食物 +200）",
+          "effect": {
+            "resources": {
+              "food": 200
+            },
+            "flag": "together"
+          }
+        },
+        {
+          "id": "leave_beacon",
+          "label": "留下信标（废料 -300，搜刮 +10%）",
+          "effect": {
+            "resources": {
+              "scrap": -300
+            },
+            "flag": "leave_beacon"
+          }
+        }
+      ]
+    }
+  ],
+  "storyModifiers": {
+    "medic": {
+      "foodUse": 0.9
+    },
+    "engineer": {
+      "minerRate": 1.1,
+      "consumption": 1.05
+    },
+    "ally": {
+      "scavenge": 1.15
+    },
+    "cautious": {
+      "exploreFoodDiscount": 0.9
+    },
+    "expand": {
+      "farmRate": 1.15
+    },
+    "ration": {
+      "foodUse": 0.85
+    },
+    "shielded": {
+      "consumption": 1.05
+    },
+    "isotope": {
+      "solarProduction": 1.15,
+      "foodUse": 1.1
+    },
+    "cipher": {
+      "dataRate": 1.1
+    },
+    "truth": {
+      "scavenge": 1.2,
+      "foodUse": 1.05
+    },
+    "seeds": {
+      "farmRate": 1.2
+    },
+    "archive": {
+      "dataRate": 1.2
+    },
+    "leave_beacon": {
+      "scavenge": 1.1
+    }
+  },
+  "logs": [
+    {
+      "id": "log_dock",
+      "zone": "dock",
+      "title": "坠毁记录",
+      "text": "方舟在进入大气层时解体，核心舱迫降于此。"
+    },
+    {
+      "id": "log_wasteland",
+      "zone": "wasteland",
+      "title": "荒原手记",
+      "text": "荒原曾是农田，土壤里还有旧时代的种子。"
+    },
+    {
+      "id": "log_desert",
+      "zone": "desert",
+      "title": "运输车残骸",
+      "text": "运输车队在尘暴中迷失，货物散落荒漠。"
+    },
+    {
+      "id": "log_reactor",
+      "zone": "reactor",
+      "title": "反应堆警告",
+      "text": "辐射泄漏未止，封存或适应，二选一。"
+    },
+    {
+      "id": "log_research",
+      "zone": "research",
+      "title": "研究站日志",
+      "text": "研究员们在研究如何让方舟再次升空。"
+    },
+    {
+      "id": "log_ruins",
+      "zone": "ruins",
+      "title": "城市档案",
+      "text": "这座城市是方舟补给站，居民最终没有登船。"
+    },
+    {
+      "id": "log_comms",
+      "zone": "comms",
+      "title": "通讯记录",
+      "text": "林晚的信号循环播放了很久，直到你回应。"
+    },
+    {
+      "id": "log_underground",
+      "zone": "underground",
+      "title": "遗迹壁画",
+      "text": "壁画记载：方舟的使命是把种子带向新世界。"
+    },
+    {
+      "id": "log_bridge",
+      "zone": "bridge",
+      "title": "船长日志",
+      "text": "船长把最后的燃料留给了核心舱。"
+    },
+    {
+      "id": "log_ark",
+      "zone": "ark",
+      "title": "守望者的话",
+      "text": "“带上他们，回家。”"
+    }
+  ]
 }; })(typeof self !== "undefined" ? self : this);
 
 </script>
 <script>
-/* 《最后的方舟》The Last Ark - Demo 0.9 core logic (pure, testable in Node + browser)
-   Systems: 5-stage quest chain with bottom-layer gating, exploration random
-   events (injectable RNG), 3-branch tech tree, crises, ark repair stages,
-   save v9 with v7/v8 migration. All numbers come from balance.json. */
+/* 《最后的方舟》The Last Ark - Demo 1.0 core logic (pure, testable in Node + browser)
+   Systems: pixel-map exploration zones, story chapters with consequential
+   choices + logs, 5-stage quest chain with bottom-layer gating, exploration
+   random events (injectable RNG), 3-branch tech tree, crises (storm/flare/
+   radiation/faults) with recovery actions, ark repair stages, save v10
+   with v7/v8/v9 migration. All numbers come from balance.json. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./balance.json'));
   else {
@@ -1412,7 +2218,7 @@ h2{font-size:15px;margin:14px 0 4px}
   }
 })(typeof self !== 'undefined' ? self : this, function (BALANCE) {
   'use strict';
-  var SAVE_VERSION = 9;
+  var SAVE_VERSION = 10;
   var MIN_SUPPORTED_SAVE = 7;
   var BUILDINGS = BALANCE.buildings;
   var ZONES = BALANCE.zones;
@@ -1420,6 +2226,9 @@ h2{font-size:15px;margin:14px 0 4px}
   var TECHS = BALANCE.techs || [];
   var ARK_STAGES = BALANCE.arkStages || [];
   var CRISIS = BALANCE.crisis || {};
+  var STORY = BALANCE.story || [];
+  var STORY_MODS = BALANCE.storyModifiers || {};
+  var LOGS = BALANCE.logs || [];
   function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
   function clampNonNeg(v, dflt) { return Math.max(0, num(v, dflt)); }
   function newState(now) {
@@ -1430,9 +2239,11 @@ h2{font-size:15px;margin:14px 0 4px}
       buildings: Object.assign({ solar: 0, miner: 0, farm: 0, lab: 0, battery: 0, engine: 0 }, BALANCE.starting.buildings),
       explored: {}, exploreCooldownUntil: {}, questsDone: {}, clicks: 0,
       tech: {}, ark: {}, faults: {}, eventsSeen: {}, crew: 1,
-      crises: { stormUntil: 0, nextStormAt: CRISIS.stormFirstAtSec || 1200, log: [] },
+      story: {}, storyFlags: {}, loadShed: false,
+      crises: { stormUntil: 0, nextStormAt: CRISIS.stormFirstAtSec || 1200,
+        flareUntil: 0, nextFlareAt: CRISIS.flareFirstAtSec || 2400, log: [] },
       playTimeSec: 0, rngState: 0x9e3779b9, lastEvent: null,
-      startedAt: t, lastTick: t, won: false };
+      startedAt: t, lastTick: t, won: false, wonAt: null };
   }
   /* Deterministic PRNG (mulberry32) whose state lives in the save, so event
      rolls are reproducible and tests can inject their own rng instead. */
@@ -1474,9 +2285,16 @@ h2{font-size:15px;margin:14px 0 4px}
     if (raw.eventsSeen && typeof raw.eventsSeen === 'object')
       for (var e in raw.eventsSeen) if (raw.eventsSeen[e]) s.eventsSeen[e] = true;
     s.crew = Math.max(1, Math.floor(clampNonNeg(raw.crew, 1)));
+    if (raw.story && typeof raw.story === 'object')
+      STORY.forEach(function (ch) { if (typeof raw.story[ch.id] === 'string') s.story[ch.id] = raw.story[ch.id]; });
+    if (raw.storyFlags && typeof raw.storyFlags === 'object')
+      for (var sf in STORY_MODS) if (raw.storyFlags[sf]) s.storyFlags[sf] = true;
+    s.loadShed = !!raw.loadShed;
     if (raw.crises && typeof raw.crises === 'object') {
       s.crises.stormUntil = clampNonNeg(raw.crises.stormUntil, 0);
       s.crises.nextStormAt = clampNonNeg(raw.crises.nextStormAt, s.crises.nextStormAt);
+      s.crises.flareUntil = clampNonNeg(raw.crises.flareUntil, 0);
+      s.crises.nextFlareAt = clampNonNeg(raw.crises.nextFlareAt, s.crises.nextFlareAt);
       if (Array.isArray(raw.crises.log)) s.crises.log = raw.crises.log.slice(-20);
     }
     s.playTimeSec = clampNonNeg(raw.playTimeSec, 0);
@@ -1485,27 +2303,37 @@ h2{font-size:15px;margin:14px 0 4px}
     s.clicks = Math.floor(clampNonNeg(raw.clicks, 0));
     s.startedAt = num(raw.startedAt, t);
     s.lastTick = num(raw.lastTick, t);
-    s.won = !!raw.won || s.buildings.engine >= 1;
+    /* Won only if the engine was actually built; a tampered won flag in an
+       old save must not mark the game complete (0.9 bypass fix). */
+    s.won = s.buildings.engine >= 1;
+    s.wonAt = (s.won && typeof raw.wonAt === 'number') ? raw.wonAt : null;
     s.saveVersion = SAVE_VERSION; s.version = SAVE_VERSION;
     return s;
   }
   /* ---- Tech effects (aggregated multipliers, all default 1 / +0) ---- */
   function techEffects(s) {
     var fx = { farmRate: 1, minerRate: 1, allRate: 1, solarProduction: 1,
-      consumption: 1, foodUse: 1, storageBonus: 0, exploreFoodDiscount: 1, scavenge: 1 };
-    TECHS.forEach(function (t) {
-      if (!s.tech[t.id]) return;
-      for (var k in t.effect) {
-        if (k === 'storageBonus') fx[k] += t.effect[k];
-        else if (k in fx) fx[k] *= t.effect[k];
+      consumption: 1, foodUse: 1, storageBonus: 0, exploreFoodDiscount: 1, scavenge: 1, dataRate: 1 };
+    function apply(effect) {
+      for (var k in effect) {
+        if (k === 'storageBonus') fx[k] += effect[k];
+        else if (k in fx) fx[k] *= effect[k];
       }
-    });
+    }
+    TECHS.forEach(function (t) { if (s.tech[t.id]) apply(t.effect); });
+    /* Story choices carry persistent modifiers (benefit + cost). */
+    for (var f in STORY_MODS) if (s.storyFlags && s.storyFlags[f]) apply(STORY_MODS[f]);
     return fx;
   }
   function effectiveCount(s, id) {
     return Math.max(0, (s.buildings[id] || 0) - ((s.faults && s.faults[id]) || 0));
   }
   function stormActive(s) { return s.crises && s.playTimeSec < s.crises.stormUntil; }
+  function flareActive(s) { return s.crises && s.playTimeSec < (s.crises.flareUntil || 0); }
+  function radiationActive(s) {
+    return !!(s.explored && s.explored.reactor) && !(s.tech && s.tech.survival2) &&
+      !(s.storyFlags && s.storyFlags.shielded);
+  }
   /* ---- Energy economy (order documented in 0.8, unchanged) ----
      Tech/storm/faults scale production & consumption before the same
      analytic powered-seconds calculation. Invariants unchanged:
@@ -1516,9 +2344,11 @@ h2{font-size:15px;margin:14px 0 4px}
     for (var k in BUILDINGS) {
       var n = effectiveCount(s, k);
       var p = BUILDINGS[k].energyProduction * n;
-      if (k === 'solar') p *= fx.solarProduction * (stormActive(s) ? (CRISIS.stormSolarFactor || 0.5) : 1);
+      if (k === 'solar') p *= fx.solarProduction * (stormActive(s) ? (CRISIS.stormSolarFactor || 0.5) : 1) *
+        (flareActive(s) ? (CRISIS.flareSolarFactor || 0.25) : 1);
       prod += p;
-      cons += BUILDINGS[k].energyConsumption * n * fx.consumption;
+      cons += BUILDINGS[k].energyConsumption * n * fx.consumption *
+        (s.loadShed ? ((CRISIS.loadShed || {}).consumptionFactor || 0.7) : 1);
       cap += (BUILDINGS[k].storageCapacity || 0) * (s.buildings[k] || 0);
     }
     var stored = Math.min(cap, Math.max(0, (s.energy && s.energy.stored) || 0));
@@ -1540,9 +2370,10 @@ h2{font-size:15px;margin:14px 0 4px}
     var fx = techEffects(s);
     var r = { scrap: 0, food: 0, data: 0 };
     for (var k in BUILDINGS) for (var res in BUILDINGS[k].rate) {
-      var mult = fx.allRate;
+      var mult = fx.allRate * (s.loadShed ? ((CRISIS.loadShed || {}).rateFactor || 0.85) : 1);
       if (k === 'miner') mult *= fx.minerRate;
       if (k === 'farm') mult *= fx.farmRate;
+      if (k === 'lab') mult *= fx.dataRate;
       r[res] += BUILDINGS[k].rate[res] * effectiveCount(s, k) * mult;
     }
     return r;
@@ -1554,6 +2385,7 @@ h2{font-size:15px;margin:14px 0 4px}
   }
   function tick(s, dtSec, rng) {
     if (!(dtSec > 0) || !isFinite(dtSec)) return s;
+    if (s.won) { s.lastTick += dtSec * 1000; return s; } // post-win: frozen, read-only
     if (!s.energy) s.energy = { stored: 0, capacity: BALANCE.energy.baseCapacity };
     var info = energyInfo(s);
     var poweredSec;
@@ -1570,7 +2402,8 @@ h2{font-size:15px;margin:14px 0 4px}
     /* Crew eats only while facilities are powered; food shortage never
        halts production (no soft-lock), it only weakens manual scavenging. */
     var fx = techEffects(s);
-    var foodUse = (CRISIS.foodPerCrewPerSec || 0) * (s.crew || 1) * fx.foodUse * poweredSec;
+    var foodUse = (CRISIS.foodPerCrewPerSec || 0) * (s.crew || 1) * fx.foodUse *
+      (radiationActive(s) ? (CRISIS.radiationFoodFactor || 1.5) : 1) * poweredSec;
     s.resources.food = Math.max(0, s.resources.food - foodUse);
     s.playTimeSec += dtSec;
     /* Storm scheduling advances on online-sized ticks only; a long offline
@@ -1587,6 +2420,16 @@ h2{font-size:15px;margin:14px 0 4px}
         var iv = CRISIS.stormIntervalSec || [1500, 2400];
         s.crises.nextStormAt = s.crises.stormUntil + iv[0] + roll() * (iv[1] - iv[0]);
         logCrisis(s, '尘暴来袭：太阳能出力下降');
+      }
+      if (s.crises.flareUntil > 0 && s.playTimeSec >= s.crises.flareUntil) {
+        s.crises.flareUntil = 0;
+        logCrisis(s, '太阳耀斑结束');
+      }
+      if (!flareActive(s) && s.playTimeSec >= (s.crises.nextFlareAt || Infinity)) {
+        s.crises.flareUntil = s.playTimeSec + (CRISIS.flareDurationSec || 120);
+        var fv = CRISIS.flareIntervalSec || [2400, 3600];
+        s.crises.nextFlareAt = s.crises.flareUntil + fv[0] + roll() * (fv[1] - fv[0]);
+        logCrisis(s, '太阳耀斑爆发：太阳能出力骤降');
       }
     }
     s.lastTick += dtSec * 1000;
@@ -1630,6 +2473,7 @@ h2{font-size:15px;margin:14px 0 4px}
   function buildAvailable(s, id) {
     var b = BUILDINGS[id];
     if (!b) return { ok: false, reason: 'unknown-building' };
+    if (s.won) return { ok: false, reason: 'won' };
     if (b.maxCount && (s.buildings[id] || 0) >= b.maxCount) return { ok: false, reason: 'max-count' };
     var missing = missingRequires(s, b.requires);
     if (missing.length) return { ok: false, reason: 'locked', missing: missing };
@@ -1640,10 +2484,11 @@ h2{font-size:15px;margin:14px 0 4px}
     if (!buildAvailable(s, id).ok) return false;
     pay(s, buildingCost(s, id));
     s.buildings[id] = (s.buildings[id] || 0) + 1;
-    if (id === 'engine') s.won = true;
+    if (id === 'engine') { s.won = true; s.wonAt = Math.floor(s.playTimeSec); }
     return true;
   }
   function scavenge(s) {
+    if (s.won) return 0;
     var fx = techEffects(s);
     var amount = BALANCE.scavengeAmount * fx.scavenge *
       (1 + Math.max(0, (s.crew || 1) - 1) * 0.5) *
@@ -1653,6 +2498,7 @@ h2{font-size:15px;margin:14px 0 4px}
     return amount;
   }
   function repairFault(s, id) {
+    if (s.won) return false;
     if (!s.faults || !(s.faults[id] > 0)) return false;
     var cost = CRISIS.faultRepairCost || { scrap: 50 };
     if (!canAfford(s, cost)) return false;
@@ -1671,6 +2517,7 @@ h2{font-size:15px;margin:14px 0 4px}
   function zoneAvailable(s, zoneId, now) {
     var z = zoneById(zoneId);
     if (!z) return { ok: false, reason: 'unknown-zone' };
+    if (s.won) return { ok: false, reason: 'won' };
     var missing = (z.requires || []).filter(function (r) { return !s.explored[r]; })
       .map(function (r) { return 'zone:' + r; })
       .concat((z.questRequires || []).filter(function (q) { return !s.questsDone[q]; })
@@ -1718,8 +2565,17 @@ h2{font-size:15px;margin:14px 0 4px}
       if (ev.effect === 'fault') applyFault(s, roll);
       if (ev.effect === 'crew') s.crew = (s.crew || 1) + 1;
       if (ev.effect === 'storm' && s.crises) {
-        s.crises.stormUntil = Math.max(s.crises.stormUntil, s.playTimeSec + (CRISIS.stormDurationSec || 180));
-        logCrisis(s, '探索触发尘暴');
+        /* 0.9 fix: an event storm never stacks on / extends an active
+           storm, and pushes the scheduled storm past a minimum gap so
+           the two cannot fire back-to-back. */
+        if (stormActive(s)) {
+          logCrisis(s, '尘暴已在肆虐，探索队就地避险');
+        } else {
+          s.crises.stormUntil = s.playTimeSec + (CRISIS.stormDurationSec || 180);
+          var minGap = (CRISIS.stormIntervalSec || [1500, 2400])[0];
+          s.crises.nextStormAt = Math.max(s.crises.nextStormAt, s.crises.stormUntil + minGap);
+          logCrisis(s, '探索触发尘暴');
+        }
       }
       s.lastEvent = { zone: zoneId, eventId: ev.id, type: ev.type, text: ev.text, at: Math.floor(s.playTimeSec) };
     }
@@ -1728,6 +2584,8 @@ h2{font-size:15px;margin:14px 0 4px}
   /* ---- Quests ---- */
   function checkCondition(s, cond) {
     if (!cond) return false;
+    if (cond.type === 'any') return (cond.conditions || []).some(function (c) { return checkCondition(s, c); });
+    if (cond.type === 'all') return (cond.conditions || []).every(function (c) { return checkCondition(s, c); });
     var v;
     if (cond.type === 'resource') v = s.resources[cond.resource] || 0;
     else if (cond.type === 'building') v = s.buildings[cond.building] || 0;
@@ -1736,6 +2594,8 @@ h2{font-size:15px;margin:14px 0 4px}
     else if (cond.type === 'tech') return !!s.tech[cond.tech];
     else if (cond.type === 'techCount') v = Object.keys(s.tech).length;
     else if (cond.type === 'ark') return !!s.ark[cond.stage];
+    else if (cond.type === 'crew') v = s.crew || 1;
+    else if (cond.type === 'storyCount') v = Object.keys(s.story || {}).length;
     else return false;
     return v >= (cond.gte || 0);
   }
@@ -1766,6 +2626,7 @@ h2{font-size:15px;margin:14px 0 4px}
   function researchAvailable(s, id) {
     var t = techById(id);
     if (!t) return { ok: false, reason: 'unknown-tech' };
+    if (s.won) return { ok: false, reason: 'won' };
     if (s.tech[id]) return { ok: false, reason: 'researched' };
     var missing = missingRequires(s, t.requires);
     if (missing.length) return { ok: false, reason: 'locked', missing: missing };
@@ -1783,6 +2644,7 @@ h2{font-size:15px;margin:14px 0 4px}
   function arkAvailable(s, id) {
     var a = arkById(id);
     if (!a) return { ok: false, reason: 'unknown-stage' };
+    if (s.won) return { ok: false, reason: 'won' };
     if (s.ark[id]) return { ok: false, reason: 'repaired' };
     var missing = missingRequires(s, a.requires);
     if (missing.length) return { ok: false, reason: 'locked', missing: missing };
@@ -1798,7 +2660,7 @@ h2{font-size:15px;margin:14px 0 4px}
   function launchArk(s) {
     var all = ARK_STAGES.every(function (a) { return !!s.ark[a.id]; });
     if (!all || (s.buildings.engine || 0) < 1) return false;
-    s.won = true;
+    if (!s.won) { s.won = true; s.wonAt = Math.floor(s.playTimeSec); }
     return true;
   }
   /* ---- Crises: derived status with warning / impact / recovery ---- */
@@ -1827,11 +2689,84 @@ h2{font-size:15px;margin:14px 0 4px}
              s.crises.nextStormAt > s.playTimeSec)
       out.push({ id: 'dust-storm-warning', level: 'warning', text: '尘暴预警：即将来袭',
         recovery: '确保储能充足' });
+    if (flareActive(s))
+      out.push({ id: 'solar-flare', level: 'active', text: '太阳耀斑：太阳能出力骤降',
+        recovery: '靠储能维持，或开启限电模式' });
+    else if (s.crises && s.crises.nextFlareAt - s.playTimeSec <= (CRISIS.flareWarnSec || 180) &&
+             s.crises.nextFlareAt > s.playTimeSec)
+      out.push({ id: 'solar-flare-warning', level: 'warning', text: '耀斑预警：太阳活动增强',
+        recovery: '提前充满储能' });
+    if (radiationActive(s))
+      out.push({ id: 'radiation', level: 'active', text: '反应堆辐射：食物消耗增加',
+        recovery: '研发口粮配给，或在故事中封存辐射区' });
+    if (s.loadShed)
+      out.push({ id: 'load-shed', level: 'warning', text: '限电模式中：耗能降低、产量降低',
+        recovery: '能源恢复后关闭限电模式' });
     var faultTotal = Object.keys(s.faults || {}).reduce(function (a, k) { return a + (s.faults[k] || 0); }, 0);
     if (faultTotal > 0)
       out.push({ id: 'facility-fault', level: 'active', text: '设施故障 ×' + faultTotal + '：停机待修',
         recovery: '在建造页花废料维修' });
     return out;
+  }
+  /* ---- Story chapters: trigger-gated, choices have real effects ---- */
+  function storyTriggerMet(s, ch) {
+    var t = ch.trigger || {};
+    if (t.quest) return !!s.questsDone[t.quest];
+    if (t.zone) return !!(s.explored && s.explored[t.zone]);
+    if (t.tech) return !!s.tech[t.tech];
+    if (t.ark) return !!s.ark[t.ark];
+    if (t.stage) return currentStage(s) >= t.stage;
+    return false;
+  }
+  function storyAvailable(s) {
+    return STORY.filter(function (ch) {
+      return !(s.story && s.story[ch.id]) && storyTriggerMet(s, ch);
+    });
+  }
+  function choiceCost(choice) {
+    var cost = {}, res = (choice.effect && choice.effect.resources) || {};
+    for (var k in res) if (res[k] < 0) cost[k] = -res[k];
+    return cost;
+  }
+  function chooseStory(s, chapterId, choiceId) {
+    if (s.won) return { ok: false, reason: 'won' };
+    var ch = STORY.filter(function (x) { return x.id === chapterId; })[0];
+    if (!ch) return { ok: false, reason: 'unknown-chapter' };
+    if (s.story && s.story[chapterId]) return { ok: false, reason: 'decided' };
+    if (!storyTriggerMet(s, ch)) return { ok: false, reason: 'locked' };
+    var choice = ch.choices.filter(function (x) { return x.id === choiceId; })[0];
+    if (!choice) return { ok: false, reason: 'unknown-choice' };
+    if (!canAfford(s, choiceCost(choice))) return { ok: false, reason: 'unaffordable' };
+    var eff = choice.effect || {};
+    if (eff.resources) gain(s, eff.resources); // negative entries are costs, clamped >= 0
+    if (eff.crew) s.crew = Math.max(1, (s.crew || 1) + eff.crew);
+    if (!s.story) s.story = {};
+    if (!s.storyFlags) s.storyFlags = {};
+    s.story[chapterId] = choiceId;
+    if (eff.flag) s.storyFlags[eff.flag] = true;
+    return { ok: true, reason: null };
+  }
+  function logsUnlocked(s) {
+    return LOGS.filter(function (l) { return !!(s.explored && s.explored[l.zone]); });
+  }
+  /* ---- Crisis recovery actions (real tradeoffs, never a dead end) ---- */
+  function crisisAction(s, id) {
+    if (s.won) return { ok: false, reason: 'won' };
+    if (id === 'load-shed') {
+      s.loadShed = !s.loadShed;
+      logCrisis(s, s.loadShed ? '开启限电模式' : '关闭限电模式');
+      return { ok: true, reason: null, loadShed: s.loadShed };
+    }
+    if (id === 'emergency-harvest') {
+      var cfg = CRISIS.emergencyHarvest || { energyCost: 50, foodGain: 120 };
+      if ((s.buildings.farm || 0) < 1) return { ok: false, reason: 'locked' };
+      if (!s.energy || s.energy.stored < cfg.energyCost) return { ok: false, reason: 'unaffordable' };
+      s.energy.stored -= cfg.energyCost;
+      s.resources.food += cfg.foodGain;
+      logCrisis(s, '紧急采收：耗储能换食物');
+      return { ok: true, reason: null };
+    }
+    return { ok: false, reason: 'unknown-action' };
   }
   function serialize(s) { return JSON.stringify(s); }
   function parseSave(json, now) {
@@ -1859,9 +2794,12 @@ h2{font-size:15px;margin:14px 0 4px}
     return r.ok ? r.state : null;
   }
   return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES,
-    QUESTS: QUESTS, TECHS: TECHS, ARK_STAGES: ARK_STAGES,
+    QUESTS: QUESTS, TECHS: TECHS, ARK_STAGES: ARK_STAGES, STORY: STORY, LOGS: LOGS,
     newState: newState, nextRandom: nextRandom, techEffects: techEffects,
-    effectiveCount: effectiveCount, stormActive: stormActive,
+    effectiveCount: effectiveCount, stormActive: stormActive, flareActive: flareActive,
+    radiationActive: radiationActive, storyAvailable: storyAvailable,
+    storyTriggerMet: storyTriggerMet, chooseStory: chooseStory, choiceCost: choiceCost,
+    logsUnlocked: logsUnlocked, crisisAction: crisisAction,
     energyBalance: energyBalance, energyInfo: energyInfo,
     buildingEnergyText: buildingEnergyText, rates: rates, tick: tick,
     canAfford: canAfford, buildingCost: buildingCost, buildAvailable: buildAvailable,
@@ -1879,9 +2817,9 @@ h2{font-size:15px;margin:14px 0 4px}
 <script>
 'use strict';
 var C = window.ArkCore;
-var KEY = 'the-last-ark-save-v9', BACKUP_KEY = KEY + '-backup';
-var LEGACY_KEYS = ['the-last-ark-save-v8', 'the-last-ark-save-v7'];
-/* Load: v9 primary -> v9 backup -> legacy v8/v7 (migrated) -> fresh. */
+var KEY = 'the-last-ark-save-v10', BACKUP_KEY = KEY + '-backup';
+var LEGACY_KEYS = ['the-last-ark-save-v9', 'the-last-ark-save-v8', 'the-last-ark-save-v7'];
+/* Load: v10 primary -> v10 backup -> legacy v9/v8/v7 (migrated) -> fresh. */
 var recovered = C.recoverSave(localStorage.getItem(KEY), localStorage.getItem(BACKUP_KEY));
 var state = recovered.state;
 if (recovered.source === 'new') {
@@ -1895,7 +2833,7 @@ function persist() {
   if (prev && C.parseSave(prev).ok) localStorage.setItem(BACKUP_KEY, prev);
   localStorage.setItem(KEY, C.serialize(state));
 }
-var tab = 'build', last = Date.now(), lastPanelHtml = '';
+var tab = 'build', last = Date.now(), lastPanelHtml = '', lastCrisisHtml = '';
 var $ = function (id) { return document.getElementById(id); };
 function fmt(n) { return Math.floor(n).toLocaleString(); }
 function costText(c) { return Object.keys(c).map(function (k) { return k + ' ' + fmt(c[k]); }).join(' · ') || '免费'; }
@@ -1906,12 +2844,76 @@ function lockText(a) {
   if (a.reason === 'completed' || a.reason === 'repaired' || a.reason === 'researched') return '已完成';
   if (a.reason === 'cooldown') return '冷却中';
   if (a.reason === 'max-count') return '已建造';
+  if (a.reason === 'won') return '已通关';
   return a.reason;
 }
 function energyCell() {
   var e = C.energyInfo(state);
   return '<div>⚡ 能源<br><b>' + Math.floor(e.stored) + '/' + Math.floor(e.capacity) + '</b><br>' +
     (e.net >= 0 ? '+' + e.net.toFixed(1) + '/s 正常' : e.net.toFixed(1) + '/s ' + (e.stored > 0 ? '耗储能' : '停产!')) + '</div>';
+}
+function crisisHtml() {
+  var crises = C.crisisStatus(state);
+  var html = crises.map(function (c) {
+    return '<div class="crisis ' + c.level + '">' + (c.level === 'active' ? '⚠️ ' : '🔔 ') +
+      c.text + '<small>恢复：' + c.recovery + '</small></div>';
+  }).join('');
+  if (!state.won) {
+    html += '<div class="crisis-actions">' +
+      '<button data-crisis="emergency-harvest">🌾 紧急采收（储能-50→食物+120）</button>' +
+      '<button data-crisis="load-shed">' + (state.loadShed ? '💡 关闭限电模式' : '🔌 开启限电模式') + '</button></div>';
+  }
+  return html;
+}
+/* Pixel map: 8x5 grid from balance zone map{x,y,icon,terrain}.
+   Explored = lit + check, available = pulsing, locked = dim lock. */
+function mapHtml() {
+  var cells = {};
+  C.ZONES.forEach(function (z) { if (z.map) cells[z.map.x + ',' + z.map.y] = z; });
+  var html = '<div class="map" role="img" aria-label="星球像素地图">';
+  for (var y = 0; y < 5; y++) for (var x = 0; x < 8; x++) {
+    var z = cells[x + ',' + y];
+    if (!z) { html += '<div class="cell empty"></div>'; continue; }
+    var a = C.zoneAvailable(state, z.id);
+    var done = state.explored[z.id] > 0;
+    var cls = 'cell terrain-' + (z.map.terrain || 'plain') + (done ? ' done' : a.ok ? ' open' : ' locked');
+    html += '<button class="' + cls + '" data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') +
+      ' title="' + z.name + '">' + z.map.icon + '<small>' + (done ? '✓' : a.ok ? '!' : '🔒') + '</small></button>';
+  }
+  var exploredCount = C.ZONES.filter(function (z) { return state.explored[z.id] > 0; }).length;
+  return html + '</div><p class="map-note">已探索 ' + exploredCount + '/' + C.ZONES.length +
+    ' 个区域 · 点亮的格子是去过的地方，闪烁的可以出发</p>';
+}
+function storyHtml() {
+  var html = '';
+  var available = C.storyAvailable(state);
+  if (available.length) html += '<h2>📡 新通讯 / 待抉择</h2>';
+  available.forEach(function (ch) {
+    html += '<div class="card story"><div><b>' + ch.title + '</b> · ' + ch.speaker +
+      '<small>' + ch.text + '</small></div></div>';
+    ch.choices.forEach(function (choice) {
+      var afford = C.canAfford(state, C.choiceCost(choice));
+      html += '<div class="card"><div>' + choice.label + '</div>' +
+        '<button data-story="' + ch.id + '" data-choice="' + choice.id + '"' +
+        (afford && !state.won ? '' : ' disabled') + '>选择</button></div>';
+    });
+  });
+  var decided = C.STORY.filter(function (ch) { return state.story && state.story[ch.id]; });
+  if (decided.length) {
+    html += '<h2>📖 已做出的抉择</h2>';
+    decided.forEach(function (ch) {
+      var choice = ch.choices.filter(function (x) { return x.id === state.story[ch.id]; })[0];
+      html += '<div class="card"><div>✅ ' + ch.title + '<small>' +
+        (choice ? choice.label : state.story[ch.id]) + '</small></div></div>';
+    });
+  }
+  var logs = C.logsUnlocked(state);
+  html += '<h2>🗂️ 探索日志（' + logs.length + '/' + C.LOGS.length + '）</h2>';
+  if (!logs.length) html += '<div class="card"><div>探索区域后解锁日志，揭示星球秘密。</div></div>';
+  logs.forEach(function (l) {
+    html += '<div class="card"><div>📄 ' + l.title + '<small>' + l.text + '</small></div></div>';
+  });
+  return html;
 }
 function render() {
   var r = C.rates(state);
@@ -1920,14 +2922,22 @@ function render() {
     '<div>🥫 食物<br><b>' + fmt(state.resources.food) + '</b><br>+' + r.food.toFixed(1) + '/s</div>' +
     '<div>💾 数据<br><b>' + fmt(state.resources.data) + '</b><br>+' + r.data.toFixed(1) + '/s</div>' +
     energyCell();
-  var crises = C.crisisStatus(state);
-  $('crisis').innerHTML = crises.map(function (c) {
-    return '<div class="crisis ' + c.level + '">' + (c.level === 'active' ? '⚠️ ' : '🔔 ') +
-      c.text + '<small>恢复：' + c.recovery + '</small></div>';
-  }).join('');
+  var ch = crisisHtml();
+  if (ch !== lastCrisisHtml) { $('crisis').innerHTML = ch; lastCrisisHtml = ch; }
+  var storyPending = C.storyAvailable(state).length;
   $('stage').textContent = '阶段 ' + C.currentStage(state) + '/5 · 船员 ' + state.crew +
+    (storyPending ? ' · 📡 ' + storyPending + ' 条待抉择通讯（故事页）' : '') +
     (state.lastEvent ? ' · ' + state.lastEvent.text : '');
+  $('scavenge').disabled = !!state.won;
   var html = '';
+  if (state.won) {
+    var mins = Math.floor((state.wonAt || state.playTimeSec) / 60);
+    html += '<div class="card victory"><div>🎉 方舟启航！Demo 1.0 通关' +
+      '<small>用时约 ' + Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分 · 船员 ' + state.crew +
+      ' · 故事抉择 ' + Object.keys(state.story || {}).length + '/' + C.STORY.length +
+      ' · 日志 ' + C.logsUnlocked(state).length + '/' + C.LOGS.length +
+      '<br>通关后为只读观星模式，可重置存档重玩不同路线。</small></div></div>';
+  }
   if (tab === 'build') Object.keys(C.BUILDINGS).forEach(function (id) {
     var b = C.BUILDINGS[id], a = C.buildAvailable(state, id);
     var fault = (state.faults && state.faults[id]) || 0;
@@ -1938,14 +2948,22 @@ function render() {
       (fault ? '<button data-repair="' + id + '">维修</button>' : '') +
       '<button data-build="' + id + '"' + (a.ok ? '' : ' disabled') + '>建造</button></div>';
   });
-  if (tab === 'explore') C.ZONES.forEach(function (z) {
-    var a = C.zoneAvailable(state, z.id);
-    html += '<div class="card"><div>' + z.name + (state.explored[z.id] ? ' ×' + state.explored[z.id] : '') +
-      '<small>消耗 ' + costText(C.zoneCost(state, z)) + ' · 奖励 ' + costText(z.reward) +
-      (z.repeatable ? ' · 可重复（收益递减）' : '') + '</small></div>' +
-      '<button data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') + '>' +
-      (a.ok ? '探索' : lockText(a)) + '</button></div>';
-  });
+  if (tab === 'explore') {
+    html += mapHtml();
+    C.ZONES.forEach(function (z) {
+      var a = C.zoneAvailable(state, z.id);
+      html += '<div class="card"><div>' + (z.map ? z.map.icon + ' ' : '') + z.name +
+        (state.explored[z.id] ? ' ×' + state.explored[z.id] : '') +
+        '<small>' + (z.desc || '') + '</small>' +
+        '<small>危险 ' + '⚠️'.repeat(z.danger || 0) + (z.danger ? '' : '无') +
+        ' · 路线 ' + (z.route || '-') + ' · 消耗 ' + costText(C.zoneCost(state, z)) +
+        ' · 奖励 ' + costText(z.reward) +
+        (z.repeatable ? ' · 可重复（收益递减）' : '') +
+        (a.ok ? '' : ' · ' + lockText(a)) + '</small></div>' +
+        '<button data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') + '>' +
+        (a.ok ? '探索' : lockText(a)) + '</button></div>';
+    });
+  }
   if (tab === 'quests') {
     var stageNames = ['', '坠毁求生', '建立基地', '恢复通讯', '修复方舟', '启动引擎'];
     var lastStage = 0;
@@ -1975,12 +2993,12 @@ function render() {
     });
     html += '<div class="card"><div>🚀 方舟引擎<small>四阶段修复完成后，在建造页建造引擎启航</small></div></div>';
   }
-  if (state.won) html += '<div class="card"><div>🎉 方舟启航！Demo 0.9 通关</div></div>';
+  if (tab === 'story') html += storyHtml();
   /* Anti-flicker: only touch the DOM when the panel actually changed. */
   if (html !== lastPanelHtml) { $('panel').innerHTML = html; lastPanelHtml = html; }
 }
 document.addEventListener('click', function (e) {
-  var b = e.target.closest('button'); if (!b) return;
+  var b = e.target.closest('button'); if (!b || b.disabled) return;
   if (b.id === 'scavenge') C.scavenge(state);
   if (b.dataset.tab) { tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); }); }
   if (b.dataset.build) C.build(state, b.dataset.build);
@@ -1988,6 +3006,14 @@ document.addEventListener('click', function (e) {
   if (b.dataset.zone) { C.explore(state, b.dataset.zone); if (state.lastEvent) $('msg').textContent = state.lastEvent.text; }
   if (b.dataset.tech) C.research(state, b.dataset.tech);
   if (b.dataset.ark) C.repairArk(state, b.dataset.ark);
+  if (b.dataset.story) {
+    var r = C.chooseStory(state, b.dataset.story, b.dataset.choice);
+    $('msg').textContent = r.ok ? '抉择已记录，故事继续…' : '无法选择：' + r.reason;
+  }
+  if (b.dataset.crisis) {
+    var cr = C.crisisAction(state, b.dataset.crisis);
+    $('msg').textContent = cr.ok ? '危机应对已执行' : '无法执行：' + cr.reason;
+  }
   if (b.id === 'save') { persist(); $('msg').textContent = '已存档 ' + new Date().toLocaleTimeString(); }
   if (b.id === 'reset' && confirm('确定重置存档？')) {
     [KEY, BACKUP_KEY].concat(LEGACY_KEYS).forEach(function (k) { localStorage.removeItem(k); });
