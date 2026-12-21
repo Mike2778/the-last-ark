@@ -1,14 +1,15 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>最后的方舟 The Last Ark · Demo 0.8</title>
+<title>最后的方舟 The Last Ark · Demo 0.9</title>
 <link rel="stylesheet" href="style.css"></head>
 <body>
-<header><h1>🚀 最后的方舟</h1><p>Demo 0.8 · 像素科幻生存增量</p></header>
+<header><h1>🚀 最后的方舟</h1><p>Demo 0.9 · 像素科幻生存增量</p></header>
 <section id="res" aria-label="资源"></section>
-<button id="scavenge">⛏️ 搜刮废料 (+1)</button>
+<p id="stage"></p><section id="crisis" aria-label="危机状态"></section>
+<button id="scavenge">⛏️ 搜刮废料</button>
 <nav id="tabs">
-  <button data-tab="build" class="on">建造</button><button data-tab="explore">探索</button><button data-tab="quests">任务</button>
+  <button data-tab="build" class="on">建造</button><button data-tab="explore">探索</button><button data-tab="quests">任务</button><button data-tab="tech">科技</button><button data-tab="ark">方舟</button>
 </nav>
 <main id="panel"></main>
 <footer><button id="save">💾 存档</button><button id="reset">🗑️ 重置</button><span id="msg"></span></footer>
