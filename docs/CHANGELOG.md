@@ -1,5 +1,14 @@
 # 版本记录
 
+## Demo 1.2 第二次复审修复 — 2026-12-21（demo-1.2，未合并）
+- 修复 coop/coop.js 客户端 WebSocket 竞态：局部 socket + 回调
+  有效性校验，旧 socket 延迟 open/message/close 不再发送旧请求、
+  覆盖新状态或误报断线；新连接关闭旧连接，连点按钮连接中禁用
+- 新增 tests/coop-client-race.test.js 11 项（含真实服务器快速
+  重连单有效连接）；全量 npm test 16 文件 167 项全绿
+- Chrome 双页面 7/7（390×844 模拟，非真机）；真机/公网未测试
+- 报告：docs/demo-1.2-scene-report.md
+
 ## 双人合作第一阶段 PR #5 复审修复 — 2026-12-21（coop-phase1，未合并）
 - WebSocket 自实现 RFC6455 替换为成熟库 ws@^8.23.4（npm install 后启动）
 - 房间创建限速（每 IP 10 次/10 分钟）+ 全局房间/连接上限，

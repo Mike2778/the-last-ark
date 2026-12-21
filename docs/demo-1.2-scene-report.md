@@ -135,3 +135,41 @@ npm run coop   # http://localhost:8080
 3. 任一页面断网或关掉标签页：另一页面显示暂停且移动锁定；
    重连上次房间后恢复 playing 与原位置。
 4. 自动化：`npm test`（含上述门控/竞态/压力/代理用例）。
+
+## Demo 1.2 第二次复审修复：客户端 WebSocket 连接竞态（未合并）
+- **问题（修复前复现）**：`coop/coop.js` 的 `connect()` 回调引用
+  全局 `ws`。连续两次 connect 时旧 socket 不被关闭；旧 socket
+  延迟 onopen 会把旧请求发到新 socket 上，旧 onmessage 可覆盖
+  新连接状态，旧 onclose 可把已恢复的玩家显示为断线。新增
+  `tests/coop-client-race.test.js` 后在旧代码上实测失败
+  （`creating a new connection closes/abandons the old socket`
+  断言不成立），确认竞态可复现。
+- **修复**：每次 `connect()` 创建独立局部 `socket`，`ws = socket`
+  后立即关闭旧连接；onopen/onmessage/onclose 全部先校验
+  `ws === socket`，被替换 socket 的事件一律忽略（不发送、不改
+  UI、不显示断线）；当前 socket 关闭时 `ws = null` 并走原断线
+  流程。创建/加入/重连按钮在连接中禁用，当前 socket
+  joined/error/close 时恢复，防止连点产生多个有效连接；
+  action/ready/closeRoom 发送统一走就绪校验。正常建房、加入、
+  断线暂停、重连恢复逻辑不变。
+- **新增测试** `tests/coop-client-race.test.js` 11 项：vm 加载真实
+  `coop/coop.js` + 假 DOM/WebSocket 确定性排序——连续两次
+  connect、新 socket 先 open/joined/playing、旧 socket 延迟
+  open/message/close 不发送/不覆盖/不误报断线、新 socket 仍可
+  操作、当前 socket 关闭仍显示断线、快速连点创建/加入只剩一个
+  有效连接；真实服务器段：5 次快速重连后仍 2 名玩家在线
+  playing，旧 socket action 不结算、最新 socket 只结算一次
+  （每名玩家一个有效连接）。
+- **测试（真实运行，2026-12-21）**：`npm test` **16/16 文件、
+  167 项全绿**（上一轮 15 文件 156 项 + 新增 11 项）；冻结 build
+  md5 未变（0.7 `19438a81…`、0.8 `c9d7e98e…`、0.9
+  `58daa6ff…`、1.0 `708255a5…`、1.0.1 `27517e3f…`）。
+- **Chrome 双页面（HeadlessChrome 159.0.8154.112，390×844 移动
+  视口模拟，非真机）7/7**：快速三连点创建只建一个房间无错误；
+  lobby 门控、双方准备 playing、A 移动 B 看到（368→166）、
+  B 断线暂停+锁定、B 三连点重连恢复 playing、无横向溢出、
+  控制台/页面错误 0。截图本地
+  `docs/screenshots/demo-1.2-review2-0{1,2}-*.png`
+  （PNG 无法经连接器入仓）。
+- **未测试**：Android/iOS 真机、两台真实手机、公网 HTTPS/WSS。
+  未合并 PR #5/#6，未开始 Demo 1.3。

@@ -17,13 +17,37 @@ function saveIdentity(v) {
 function actionId() {
   return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
 }
+function setConnectButtonsDisabled(disabled) {
+  // Prevent rapid create/join/reconnect clicks from spawning several
+  // connections; re-enabled on joined / error / close of the CURRENT
+  // socket only (see guards in connect()).
+  $('create').disabled = disabled;
+  $('join').disabled = disabled;
+  $('reconnect').disabled = disabled;
+}
 function connect(firstMessage) {
   var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(proto + '//' + location.host + '/ws');
-  ws.onopen = function () { ws.send(JSON.stringify(firstMessage)); };
-  ws.onmessage = function (ev) {
+  // Each connect() owns a LOCAL socket. Every callback verifies it is
+  // still the current connection before touching UI or sending, so a
+  // superseded socket's delayed open/message/close cannot send its
+  // stale request over the new socket, overwrite the new state, or
+  // show a false disconnect. (Second-review race fix.)
+  var socket = new WebSocket(proto + '//' + location.host + '/ws');
+  var previous = ws;
+  ws = socket;
+  if (previous && previous !== socket) {
+    try { previous.close(); } catch (e) { /* already gone */ }
+  }
+  setConnectButtonsDisabled(true);
+  socket.onopen = function () {
+    if (ws !== socket) return;
+    socket.send(JSON.stringify(firstMessage));
+  };
+  socket.onmessage = function (ev) {
+    if (ws !== socket) return;
     var m = JSON.parse(ev.data);
     if (m.type === 'joined') {
+      setConnectButtonsDisabled(false);
       myId = m.playerId;
       if (window.ArkScene) ArkScene.onConnect(); // input cleared; state follows
       if (m.token) saveIdentity({ code: m.code, playerId: m.playerId, token: m.token });
@@ -43,11 +67,16 @@ function connect(firstMessage) {
       $('worldMsg').textContent = m.result.ok ? '✅ 成功' :
         '❌ ' + (m.result.reason || '失败') + (m.duplicate ? '（重复请求已忽略）' : '');
     } else if (m.type === 'error') {
+      setConnectButtonsDisabled(false); // let the player correct + retry
       $('lobbyMsg').textContent = '❌ ' + m.error;
       $('worldMsg').textContent = '❌ ' + m.error;
     }
   };
-  ws.onclose = function () {
+  socket.onerror = function () { /* onclose follows; guarded there */ };
+  socket.onclose = function () {
+    if (ws !== socket) return; // superseded: new connection owns the UI
+    ws = null;
+    setConnectButtonsDisabled(false);
     // P2: stop scene prediction + clear held input immediately;
     // reconnect restores the server-authoritative position.
     if (window.ArkScene) ArkScene.onDisconnect();
@@ -80,8 +109,11 @@ function render() {
   $('scavenge').disabled = !playing;
   $('buildSolar').disabled = !playing;
 }
+function sendCurrent(obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
 function sendAction(action, payload) {
-  ws.send(JSON.stringify({ type: 'action', actionId: actionId(), action: action, payload: payload || {} }));
+  sendCurrent({ type: 'action', actionId: actionId(), action: action, payload: payload || {} });
 }
 $('create').onclick = function () { connect({ type: 'create', nickname: $('nickname').value }); };
 $('join').onclick = function () {
@@ -93,7 +125,7 @@ $('reconnect').onclick = function () {
 };
 $('ready').onclick = function () {
   var me = roomState && roomState.players.filter(function (p) { return p.id === myId; })[0];
-  ws.send(JSON.stringify({ type: 'ready', ready: !(me && me.ready) }));
+  sendCurrent({ type: 'ready', ready: !(me && me.ready) });
 };
 $('scavenge').onclick = function () { sendAction('scavenge'); };
 $('buildSolar').onclick = function () { sendAction('build', { buildingId: 'solar' }); };
@@ -103,7 +135,7 @@ $('copyCode').onclick = function () {
 $('leave').onclick = function () { if (ws) ws.close(); };
 $('closeRoom').onclick = function () {
   if (confirm('关闭房间？共享世界将被删除。')) {
-    ws.send(JSON.stringify({ type: 'closeRoom' }));
+    sendCurrent({ type: 'closeRoom' });
     saveIdentity(null);
   }
 };
