@@ -1,5 +1,15 @@
 # 版本记录
 
+## Demo 1.4-A PR #9 第二次复审修复 — 2026-12-21（demo-1.4-a，未合并）
+- P2 客户端增量处理顺序（coop/coop.js）：m.seq <= worldSeq
+  的重复/过期增量先行直接忽略，不请求 resync、不改缓存；
+  无全量基线或 seq 跳跃、baseSeq 不匹配才请求 resync；
+  仅 seq === worldSeq + 1 且 baseSeq 匹配时应用
+- 测试 18 文件 203 项全绿（coop-1.4a 13→17：重复不 resync、
+  过期不改缓存不 resync、真丢序只请求一次、resync 后继续
+  增量，均以 vm 加载真实 coop.js 验证）；双窗口 13/13
+  （390×844 模拟，非真机）；真双手机/HTTPS-WSS 未测
+
 ## Demo 1.4-A PR #9 复审修复 — 2026-12-21（demo-1.4-a，未合并）
 - P1 世界广播改真增量（§4.2）：10Hz 每 tick 只发变化字段的
   嵌套 diff，安静 tick 仅 tick/timeSec，不再每 100ms 发完整

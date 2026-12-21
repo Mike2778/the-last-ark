@@ -84,6 +84,11 @@ function connect(firstMessage) {
       if (m.full) {
         worldCache = m.world; worldSeq = m.seq;
         worldResyncPending = false;
+      } else if (m.seq <= worldSeq) {
+        // Duplicate/stale delta: already reflected in the cache.
+        // Ignore it outright — its baseSeq legitimately differs
+        // from worldSeq, so it must not trigger a resync.
+        return;
       } else if (!worldCache || m.seq > worldSeq + 1 ||
           m.baseSeq !== worldSeq) {
         // Lost delta (or no baseline): one resync request, then
@@ -96,7 +101,7 @@ function connect(firstMessage) {
       } else if (m.seq === worldSeq + 1) {
         worldCache = applyWorldDelta(worldCache, m.delta, m.removed);
         worldSeq = m.seq;
-      } else return; // duplicate/stale delta
+      } else return;
       if (window.ArkScene) ArkScene.onWorld(worldCache);
       if (worldCache && worldCache.notice) {
         $('worldMsg').textContent = '🌲 ' + worldCache.notice;

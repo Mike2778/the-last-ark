@@ -114,6 +114,103 @@ async function main() {
     { x: 400, y: 300 }, { x: 450, y: 320, online: true }, 384, 512), null);
   ok('camera: dual-device independent + off-screen teammate arrow');
 
+  // --- client delta ordering (PR #9 second review P2) ---
+  // Load the real coop/coop.js in a vm (same pattern as
+  // coop-client-race) so ordering is tested against shipped code,
+  // not a reimplementation.
+  {
+    const vm = require('node:vm');
+    const els = {};
+    const mkEl = () => ({ hidden: false, disabled: false,
+      textContent: '', innerHTML: '', value: '', onclick: null });
+    const sockets = [];
+    class FakeWebSocket {
+      constructor(url) {
+        this.url = url; this.readyState = 1; this.sent = [];
+        sockets.push(this);
+      }
+      send(s) { this.sent.push(JSON.parse(s)); }
+      close() { this.readyState = 3; }
+    }
+    const sandbox = {
+      console,
+      document: { getElementById: (id) => els[id] || (els[id] = mkEl()) },
+      localStorage: { getItem: () => null, setItem: () => {},
+        removeItem: () => {} },
+      location: { protocol: 'http:', host: 'example.test' },
+      navigator: {}, confirm: () => true,
+      WebSocket: FakeWebSocket,
+      ArkScene: { init: () => {}, onConnect: () => {},
+        onWorld: () => {}, onState: () => {}, onPositions: () => {},
+        onDisconnect: () => {} },
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(
+      path.join(__dirname, '..', 'coop', 'coop.js'), 'utf8'), sandbox);
+    sandbox.connect({ type: 'create', nickname: 'A' });
+    const sock = sockets[0];
+    const deliver = (m) =>
+      sock.onmessage({ data: JSON.stringify(m) });
+    const resyncs = () =>
+      sock.sent.filter((s) => s.type === 'worldResync').length;
+    deliver({ type: 'joined', code: 'ABC123', playerId: 'p-a',
+      token: 't' });
+
+    // No full baseline yet: a delta cannot apply, one resync.
+    deliver({ type: 'world', full: false, seq: 0, baseSeq: -1,
+      delta: { tick: 0 }, removed: [], events: [] });
+    assert.strictEqual(resyncs(), 1, 'no baseline -> resync');
+    assert.strictEqual(sandbox.worldCache, null);
+
+    deliver({ type: 'world', full: true, reason: 'resync', seq: 10,
+      world: { tick: 10, notice: 'base' } });
+    deliver({ type: 'world', full: false, seq: 11, baseSeq: 10,
+      delta: { tick: 11 }, removed: [], events: [] });
+    assert.strictEqual(sandbox.worldCache.tick, 11);
+    assert.strictEqual(sandbox.worldSeq, 11);
+
+    // Duplicate of the just-applied delta: baseSeq (10) no longer
+    // equals worldSeq (11), but it must be ignored, not resynced.
+    deliver({ type: 'world', full: false, seq: 11, baseSeq: 10,
+      delta: { tick: 999 }, removed: [], events: [] });
+    assert.strictEqual(resyncs(), 1, 'duplicate delta -> no resync');
+    assert.strictEqual(sandbox.worldCache.tick, 11,
+      'duplicate delta leaves cache untouched');
+    ok('client delta: duplicate ignored, no resync');
+
+    // Expired delta (older seq): ignored, cache and resync count
+    // both unchanged.
+    deliver({ type: 'world', full: false, seq: 9, baseSeq: 8,
+      delta: { tick: 999, notice: 'stale' }, removed: [], events: [] });
+    assert.strictEqual(resyncs(), 1, 'stale delta -> no resync');
+    assert.strictEqual(sandbox.worldCache.tick, 11);
+    assert.strictEqual(sandbox.worldCache.notice, 'base');
+    assert.strictEqual(sandbox.worldSeq, 11);
+    ok('client delta: stale ignored, cache unchanged, no resync');
+
+    // True gap (seq jumps past worldSeq + 1): exactly one resync,
+    // further gapped deltas do not re-request while pending.
+    deliver({ type: 'world', full: false, seq: 13, baseSeq: 12,
+      delta: { tick: 13 }, removed: [], events: [] });
+    deliver({ type: 'world', full: false, seq: 14, baseSeq: 13,
+      delta: { tick: 14 }, removed: [], events: [] });
+    assert.strictEqual(resyncs(), 2, 'gap -> exactly one more resync');
+    assert.strictEqual(sandbox.worldCache.tick, 11,
+      'gapped deltas are not applied out of order');
+    ok('client delta: true gap requests resync exactly once');
+
+    // After the resync full snapshot, subsequent deltas apply again.
+    deliver({ type: 'world', full: true, reason: 'resync', seq: 14,
+      world: { tick: 14, notice: 'base' } });
+    deliver({ type: 'world', full: false, seq: 15, baseSeq: 14,
+      delta: { tick: 15 }, removed: [], events: [] });
+    assert.strictEqual(sandbox.worldCache.tick, 15);
+    assert.strictEqual(sandbox.worldSeq, 15);
+    assert.strictEqual(resyncs(), 2, 'no extra resync after recovery');
+    ok('client delta: deltas resume correctly after resync');
+  }
+
   // --- live server: incremental world broadcast (§4.2) ---
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14a-'));
   const server = createServer({ dbPath: path.join(dir, 'rooms.db') });
