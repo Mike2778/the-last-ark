@@ -24,4 +24,4 @@ node scripts/simulate.js  # 数值模拟
 - Noah：游戏总设计、玩法/数值/剧情、代码审查
 - Muse：工程执行、测试、版本提交（Git/PR）
 
-当前版本：Demo 1.0.1 单人 + 双人合作第一阶段（分支 coop-phase1；联机服务器需先 `npm install`，再 `npm run coop`，见 docs/coop-architecture.md 与 docs/coop-review-fix-report.md）
+当前版本：Demo 1.0.1 单人 + Demo 1.2 双人俯视角场景原型（分支 demo-1.2；联机服务器需先 `npm install`，再 `npm run coop`，见 docs/demo-1.2-scene-report.md）
