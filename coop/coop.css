@@ -1,0 +1,10 @@
+*{box-sizing:border-box}body{margin:0 auto;max-width:480px;padding:16px;
+font-family:system-ui,sans-serif;background:#0b1020;color:#e8ecff}
+h1{font-size:24px}button,input{min-height:48px;font-size:16px;border-radius:10px;
+border:1px solid #3a4470;padding:10px 14px;margin:6px 0;width:100%}
+button{background:#24306b;color:#fff}button:disabled{opacity:.45}
+input{background:#141b36;color:#e8ecff;text-transform:uppercase}
+#nickname{text-transform:none}.row{display:flex;gap:8px}.row>*{flex:1}
+#players{list-style:none;padding:0}#players li{padding:10px;border:1px solid #3a4470;
+border-radius:10px;margin:6px 0}.on{color:#7dff9a}.off{color:#ff8f8f}
+#roomCode{font-size:28px;letter-spacing:4px}

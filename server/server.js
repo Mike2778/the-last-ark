@@ -1,0 +1,186 @@
+'use strict';
+/* 《最后的方舟》coop phase-1 server: HTTP static + WebSocket rooms.
+   Zero npm dependencies. Run: node server/server.js  (PORT, ARK_DB env)
+   Single-player is untouched: this server only serves coop/ + src assets
+   read-only and never writes the single-player save. */
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { handleUpgrade } = require('./ws.js');
+const { openStore } = require('./store.js');
+const { RoomManager } = require('./rooms.js');
+
+const ROOT = path.join(__dirname, '..');
+const STATIC = {
+  '/': ['coop/index.html', 'text/html; charset=utf-8'],
+  '/coop.js': ['coop/coop.js', 'text/javascript; charset=utf-8'],
+  '/coop.css': ['coop/coop.css', 'text/css; charset=utf-8'],
+  '/healthz': null,
+};
+
+function createServer(opts) {
+  opts = opts || {};
+  const store = openStore(opts.dbPath || process.env.ARK_DB ||
+    path.join(__dirname, 'data', 'rooms.db'));
+  const manager = new RoomManager(store, opts);
+  const joinAttempts = new Map(); // ip -> [timestamps] (invite-code guessing guard)
+
+  function rateLimited(ip) {
+    const now = Date.now();
+    const arr = (joinAttempts.get(ip) || []).filter((t) => now - t < 60000);
+    arr.push(now); joinAttempts.set(ip, arr);
+    return arr.length > 20;
+  }
+  function send(conn, obj) { conn.send(JSON.stringify(obj)); }
+  function broadcast(room) {
+    const msg = JSON.stringify({ type: 'state', state: room.publicState() });
+    for (const conn of room.conns.values()) conn.send(msg);
+  }
+  function refreshStatus(room) {
+    if (room.status === 'lobby' && room.players.length === 2 &&
+        room.players.every((p) => p.ready && p.online)) {
+      room.status = 'playing';
+    } else if (room.status === 'playing' && !room.bothOnline()) {
+      room.status = 'paused';
+    } else if (room.status === 'paused' && room.bothOnline()) {
+      room.status = 'playing';
+    }
+    manager.persist(room);
+  }
+
+  const server = http.createServer((req, res) => {
+    const url = (req.url || '/').split('?')[0];
+    if (url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, rooms: manager.rooms.size, store: store.kind }));
+    }
+    const entry = STATIC[url];
+    if (!entry || req.method !== 'GET') { res.writeHead(404); return res.end('not found'); }
+    fs.readFile(path.join(ROOT, entry[0]), (err, data) => {
+      if (err) { res.writeHead(500); return res.end('error'); }
+      res.writeHead(200, { 'Content-Type': entry[1], 'Cache-Control': 'no-cache' });
+      res.end(data);
+    });
+  });
+
+  server.on('upgrade', (req, socket) => {
+    if ((req.url || '').split('?')[0] !== '/ws') { socket.destroy(); return; }
+    handleUpgrade(req, socket, (conn) => {
+      const ip = req.socket.remoteAddress || 'unknown';
+      let session = null; // {room, player}
+      let msgCount = 0, windowStart = Date.now();
+
+      function bind(room, player) {
+        const old = room.conns.get(player.id);
+        if (old && old !== conn) old.close(4000); // one live socket per player
+        session = { room, player };
+        room.conns.set(player.id, conn);
+        player.online = true; player.lastSeen = Date.now();
+        refreshStatus(room); broadcast(room);
+      }
+      conn.on('message', (text) => {
+        const now = Date.now();
+        if (now - windowStart > 10000) { windowStart = now; msgCount = 0; }
+        if (++msgCount > 100) return send(conn, { type: 'error', error: 'rate-limited' });
+        let m;
+        try { m = JSON.parse(text); } catch (e) {
+          return send(conn, { type: 'error', error: 'bad-json' });
+        }
+        if (!m || typeof m.type !== 'string') {
+          return send(conn, { type: 'error', error: 'bad-message' });
+        }
+        if (m.type === 'create') {
+          if (session) return send(conn, { type: 'error', error: 'already-in-room' });
+          const { room, player } = manager.createRoom(m.nickname);
+          send(conn, { type: 'joined', code: room.code, playerId: player.id, token: player.token });
+          bind(room, room.players[0]);
+          return;
+        }
+        if (m.type === 'join') {
+          if (session) return send(conn, { type: 'error', error: 'already-in-room' });
+          if (rateLimited(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
+          const r = manager.joinRoom(m.code, m.nickname);
+          if (r.error) return send(conn, { type: 'error', error: r.error });
+          send(conn, { type: 'joined', code: r.room.code, playerId: r.player.id, token: r.player.token });
+          bind(r.room, r.room.players[r.room.players.length - 1]);
+          return;
+        }
+        if (m.type === 'reconnect') {
+          if (session) return send(conn, { type: 'error', error: 'already-in-room' });
+          if (rateLimited(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
+          const r = manager.authenticate(m.code, m.playerId, m.token);
+          if (r.error) return send(conn, { type: 'error', error: r.error });
+          send(conn, { type: 'joined', code: r.room.code, playerId: r.player.id, reconnected: true });
+          bind(r.room, r.player);
+          return;
+        }
+        if (!session) return send(conn, { type: 'error', error: 'not-in-room' });
+        const { room, player } = session;
+        player.lastSeen = Date.now();
+        if (m.type === 'ready') {
+          player.ready = !!m.ready;
+          refreshStatus(room); broadcast(room);
+          return;
+        }
+        if (m.type === 'action') {
+          room.enqueue(() => {
+            const { result, duplicate } = manager.applyAction(
+              room, player, m.actionId, m.action, m.payload);
+            send(conn, { type: 'actionResult', actionId: m.actionId, result, duplicate });
+            broadcast(room);
+          });
+          return;
+        }
+        if (m.type === 'closeRoom') {
+          if (room.players[0].id !== player.id) {
+            return send(conn, { type: 'error', error: 'only-host-can-close' });
+          }
+          broadcast(room);
+          manager.closeRoom(room);
+          session = null;
+          return;
+        }
+        if (m.type === 'leave') { conn.close(1000); return; }
+        send(conn, { type: 'error', error: 'unknown-type' });
+      });
+      conn.on('close', () => {
+        if (!session) return;
+        const { room, player } = session;
+        session = null;
+        if (room.conns.get(player.id) === conn) room.conns.delete(player.id);
+        player.online = false; player.lastSeen = Date.now();
+        if (room.status !== 'closed' && manager.rooms.has(room.code)) {
+          refreshStatus(room); // playing -> paused while anyone offline
+          broadcast(room);
+        }
+      });
+    });
+  });
+
+  const tickTimer = setInterval(() => {
+    for (const room of manager.tickAll(1)) broadcast(room);
+  }, 1000);
+  const sweepTimer = setInterval(() => manager.sweepExpired(), 60000);
+  const pingTimer = setInterval(() => {
+    for (const room of manager.rooms.values()) {
+      for (const conn of room.conns.values()) conn.ping();
+    }
+  }, 30000);
+  server.on('close', () => {
+    clearInterval(tickTimer); clearInterval(sweepTimer); clearInterval(pingTimer);
+    store.close();
+  });
+  server.arkManager = manager;
+  server.arkStore = store;
+  return server;
+}
+
+if (require.main === module) {
+  const port = Number(process.env.PORT || 8080);
+  createServer().listen(port, () => {
+    console.log('The Last Ark coop server on http://localhost:' + port +
+      '  (ws: /ws, health: /healthz)');
+  });
+}
+
+module.exports = { createServer };
