@@ -7,8 +7,12 @@
      messages through a serial queue, so two simultaneous builds can
      never both pass canAfford against the same resources.
    - Idempotency: every action carries a client-generated actionId;
-     the room remembers processed ids (persisted) and replays the
-     original result instead of applying twice.
+     dedup key is (playerId, actionId), so both players may reuse
+     the same actionId independently. Processed keys are persisted
+     and replay the original result instead of applying twice,
+     including after disconnect/retry and server restart. Transient
+     rejections (not-playing / partner-offline) are NOT recorded, so
+     the same actionId may be retried once the world resumes.
    - Identity: server issues playerId + 256-bit token; only the
      SHA-256 hash is stored. Nickname is display-only.
    Phase 2 interfaces (explore/research/story/crisis/ark) are reserved
@@ -50,7 +54,7 @@ class Room {
     this.players.forEach((p) => { p.online = false; p.ready = this.status === 'lobby' ? !!p.ready : true; });
     this.game = (saved && saved.game) || Core.newState();
     this.seq = (saved && saved.seq) || 0;
-    this.processed = new Map((saved && saved.processed) || []); // actionId -> result
+    this.processed = new Map((saved && saved.processed) || []); // playerId:actionId -> result
     this.queue = Promise.resolve();
     this.conns = new Map(); // playerId -> connection (runtime only)
   }
@@ -154,24 +158,34 @@ class RoomManager {
     if (!player || !tokenMatches(token, player.tokenHash)) return { error: 'bad-credentials' };
     return { room, player };
   }
-  /* Returns {result, duplicate} — duplicate actionIds replay, never re-apply. */
+  /* Returns {result, duplicate}. Dedup key = playerId + ':' + actionId:
+     the same actionId from the other player is a distinct action.
+     Legacy pre-review records keyed by bare actionId are still honoured
+     as duplicates (never re-applied) after upgrade. */
   applyAction(room, player, actionId, action, payload) {
-    if (typeof actionId !== 'string' || actionId.length < 8 || actionId.length > 64) {
+    if (typeof actionId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(actionId)) {
       return { result: { ok: false, reason: 'bad-action-id' }, duplicate: false };
     }
-    if (room.processed.has(actionId)) {
+    const key = player.id + ':' + actionId;
+    if (room.processed.has(key)) {
+      return { result: room.processed.get(key), duplicate: true };
+    }
+    if (room.processed.has(actionId)) { // legacy record, player unknown
       return { result: room.processed.get(actionId), duplicate: true };
     }
-    let result;
-    if (room.status !== 'playing') result = { ok: false, reason: 'not-playing', status: room.status };
-    else if (!room.bothOnline()) result = { ok: false, reason: 'partner-offline' };
-    else if (!Object.prototype.hasOwnProperty.call(ACTION_HANDLERS, action)) {
-      result = { ok: false, reason: 'unknown-action' };
-    } else {
-      result = ACTION_HANDLERS[action](room, payload || {}, player);
+    // Transient states: reject without consuming the actionId, so a
+    // retry after reconnect/resume can still settle exactly once.
+    if (room.status !== 'playing') {
+      return { result: { ok: false, reason: 'not-playing', status: room.status }, duplicate: false };
     }
-    room.processed.set(actionId, result);
-    if (room.processed.size > ACTION_ID_KEEP) {
+    if (!room.bothOnline()) {
+      return { result: { ok: false, reason: 'partner-offline' }, duplicate: false };
+    }
+    const result = Object.prototype.hasOwnProperty.call(ACTION_HANDLERS, action)
+      ? ACTION_HANDLERS[action](room, payload || {}, player)
+      : { ok: false, reason: 'unknown-action' };
+    room.processed.set(key, result);
+    while (room.processed.size > ACTION_ID_KEEP) {
       room.processed.delete(room.processed.keys().next().value);
     }
     room.seq++;
