@@ -8,3 +8,18 @@ input{background:#141b36;color:#e8ecff;text-transform:uppercase}
 #players{list-style:none;padding:0}#players li{padding:10px;border:1px solid #3a4470;
 border-radius:10px;margin:6px 0}.on{color:#7dff9a}.off{color:#ff8f8f}
 #roomCode{font-size:28px;letter-spacing:4px}
+
+#sceneWrap{margin:10px 0}
+#scene{width:100%;height:auto;display:block;border:2px solid #3a4470;
+border-radius:12px;image-rendering:pixelated;background:#241a26;touch-action:none}
+#scenePrompt{text-align:center;color:#ffd23e;min-height:22px;margin:6px 0}
+#sceneControls{display:flex;justify-content:space-between;align-items:center;
+padding:4px 8px}
+#joystick{width:112px;height:112px;border-radius:50%;flex:none;
+background:rgba(58,68,112,.45);border:2px solid #3a4470;position:relative;
+touch-action:none}
+#joyKnob{width:48px;height:48px;border-radius:50%;background:#57e6d9;
+position:absolute;left:30px;top:30px;pointer-events:none}
+#interactBtn{width:104px;height:104px;border-radius:50%;flex:none;
+font-size:18px;background:#b34a12}
+#interactMsg{text-align:center;color:#9fe8ff;min-height:22px}

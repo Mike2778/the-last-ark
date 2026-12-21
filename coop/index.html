@@ -4,7 +4,7 @@
 <title>最后的方舟 · 双人合作</title>
 <link rel="stylesheet" href="coop.css"></head>
 <body>
-<header><h1>🚀 最后的方舟</h1><p>双人合作 · 第一阶段（房间联机）</p></header>
+<header><h1>🚀 最后的方舟</h1><p>双人合作 · Demo 1.2 俯视角基地</p></header>
 
 <section id="lobby">
   <label>昵称 <input id="nickname" maxlength="16" placeholder="幸存者"></label>
@@ -22,6 +22,15 @@
   <p id="status"></p>
   <ul id="players"></ul>
   <button id="ready">准备</button>
+  <div id="sceneWrap">
+    <canvas id="scene" width="384" height="512"></canvas>
+    <p id="scenePrompt">WASD / 摇杆移动 · 走到设施旁互动</p>
+    <div id="sceneControls">
+      <div id="joystick" aria-label="虚拟摇杆"><div id="joyKnob"></div></div>
+      <button id="interactBtn" disabled>✋ 互动 (E)</button>
+    </div>
+    <p id="interactMsg" role="status"></p>
+  </div>
   <div id="world" hidden>
     <p id="resources"></p>
     <button id="scavenge">⛏️ 搜刮废料（共享）</button>
@@ -31,5 +40,7 @@
   <button id="leave">离开</button>
   <button id="closeRoom" hidden>关闭房间（房主）</button>
 </section>
+<script src="scene-map.js"></script>
+<script src="scene.js"></script>
 <script src="coop.js"></script>
 </body></html>

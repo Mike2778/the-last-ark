@@ -30,6 +30,14 @@ function connect(firstMessage) {
       $('roomCode').textContent = m.code;
     } else if (m.type === 'state') {
       roomState = m.state; render();
+      if (window.ArkScene) ArkScene.onState(m.state);
+    } else if (m.type === 'positions') {
+      if (window.ArkScene) ArkScene.onPositions(m.players);
+    } else if (m.type === 'interactResult') {
+      $('interactMsg').textContent = (m.result.ok ? '✅ ' : '❌ ') +
+        (m.result.message || m.result.reason || '');
+    } else if (m.type === 'moveRejected') {
+      $('interactMsg').textContent = '⏸️ ' + m.reason;
     } else if (m.type === 'actionResult') {
       $('worldMsg').textContent = m.result.ok ? '✅ 成功' :
         '❌ ' + (m.result.reason || '失败') + (m.duplicate ? '（重复请求已忽略）' : '');
@@ -94,3 +102,7 @@ $('closeRoom').onclick = function () {
   }
 };
 if (identity()) $('reconnect').hidden = false;
+if (window.ArkScene) ArkScene.init({
+  send: function (obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); },
+  getMyId: function () { return myId; },
+});
