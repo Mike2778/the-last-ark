@@ -56,20 +56,51 @@
     s.saveVersion = SAVE_VERSION; s.version = SAVE_VERSION;
     return s;
   }
-  function energyBalance(s) {
-    var e = 0; for (var k in BUILDINGS) e += (BUILDINGS[k].energyProduction - BUILDINGS[k].energyConsumption) * (s.buildings[k] || 0); return e;
+  /* ---- Energy economy ----
+     Concepts: production P/s, consumption C/s, stored inventory, capacity.
+     Tick calculation order (dt seconds):
+       1. P = sum(energyProduction), C = sum(energyConsumption), net = P - C
+       2. capacity = baseCapacity + sum(storageCapacity of buildings)
+       3. net >= 0: facilities powered whole dt; stored = min(capacity, stored + net*dt)
+       4. net < 0: deficit = -net; powered for min(dt, stored/deficit) seconds,
+          stored decreases by deficit*poweredSeconds (never below 0);
+          remaining seconds facilities are halted (no production, no debt).
+       5. resources gain rate * poweredSeconds.
+     Invariants: 0 <= stored <= capacity; resources never go negative here. */
+  function energyInfo(s) {
+    var prod = 0, cons = 0, cap = BALANCE.energy.baseCapacity;
+    for (var k in BUILDINGS) {
+      var n = s.buildings[k] || 0;
+      prod += BUILDINGS[k].energyProduction * n;
+      cons += BUILDINGS[k].energyConsumption * n;
+      cap += (BUILDINGS[k].storageCapacity || 0) * n;
+    }
+    var stored = Math.min(cap, Math.max(0, (s.energy && s.energy.stored) || 0));
+    return { production: prod, consumption: cons, net: prod - cons,
+      stored: stored, capacity: cap, powered: (prod - cons) >= 0 || stored > 0 };
   }
-  function rates(s) { // per second; production halts (not negative) when energy < 0
+  function energyBalance(s) { return energyInfo(s).net; }
+  function rates(s) { // per-second rates while powered
     var r = { scrap: 0, food: 0, data: 0 };
-    if (energyBalance(s) < 0) return r;
     for (var k in BUILDINGS) for (var res in BUILDINGS[k].rate)
       r[res] += BUILDINGS[k].rate[res] * (s.buildings[k] || 0);
     return r;
   }
   function tick(s, dtSec) {
-    if (!(dtSec > 0)) return s;
+    if (!(dtSec > 0) || !isFinite(dtSec)) return s;
+    if (!s.energy) s.energy = { stored: 0, capacity: BALANCE.energy.baseCapacity };
+    var info = energyInfo(s);
+    var poweredSec;
+    if (info.net >= 0) {
+      poweredSec = dtSec;
+      s.energy.stored = Math.min(info.capacity, info.stored + info.net * dtSec);
+    } else {
+      poweredSec = Math.min(dtSec, info.stored / (-info.net));
+      s.energy.stored = Math.max(0, info.stored + info.net * poweredSec);
+    }
+    s.energy.capacity = info.capacity;
     var r = rates(s);
-    for (var res in r) s.resources[res] += r[res] * dtSec;
+    for (var res in r) s.resources[res] = Math.max(0, s.resources[res] + r[res] * poweredSec);
     s.lastTick += dtSec * 1000;
     return s;
   }
@@ -129,7 +160,7 @@
     return r.ok ? r.state : null;
   }
   return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
-    newState: newState, energyBalance: energyBalance, rates: rates, tick: tick,
+    newState: newState, energyBalance: energyBalance, energyInfo: energyInfo, rates: rates, tick: tick,
     canAfford: canAfford, build: build, explore: explore, claimQuests: claimQuests,
     serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,
     parseSave: parseSave, recoverSave: recoverSave, MIN_SUPPORTED_SAVE: MIN_SUPPORTED_SAVE };

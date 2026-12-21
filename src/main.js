@@ -17,13 +17,18 @@ var tab = 'build', last = Date.now();
 var $ = function (id) { return document.getElementById(id); };
 function fmt(n) { return Math.floor(n).toLocaleString(); }
 function costText(c) { return Object.keys(c).map(function (k) { return k + ' ' + c[k]; }).join(' · ') || '免费'; }
+function energyCell() {
+  var e = C.energyInfo(state);
+  return '<div>⚡ 能源<br><b>' + Math.floor(e.stored) + '/' + e.capacity + '</b><br>' +
+    (e.net >= 0 ? '+' + e.net + '/s 正常' : e.net + '/s ' + (e.stored > 0 ? '耗储能' : '停产!')) + '</div>';
+}
 function render() {
   var r = C.rates(state);
   $('res').innerHTML =
     '<div>🔩 废料<br><b>' + fmt(state.resources.scrap) + '</b><br>+' + r.scrap.toFixed(1) + '/s</div>' +
     '<div>🥫 食物<br><b>' + fmt(state.resources.food) + '</b><br>+' + r.food.toFixed(1) + '/s</div>' +
     '<div>💾 数据<br><b>' + fmt(state.resources.data) + '</b><br>+' + r.data.toFixed(1) + '/s</div>' +
-    '<div>⚡ 能源<br><b>' + C.energyBalance(state) + '</b><br>' + (C.energyBalance(state) < 0 ? '停产!' : '正常') + '</div>';
+    energyCell();
   var html = '';
   if (tab === 'build') Object.keys(C.BUILDINGS).forEach(function (id) {
     var b = C.BUILDINGS[id];
