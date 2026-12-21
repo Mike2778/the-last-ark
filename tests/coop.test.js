@@ -134,11 +134,12 @@ async function main() {
   assert.strictEqual(r.result.ok, false);
   ok('unknown/direct-edit action rejected by server');
 
-  // Phase-2 stub is explicit, not half-applied
+  // Demo 1.3: explore wired, but locked zones rejected server-side
   await a.send({ type: 'action', actionId: 'phase2-00001', action: 'explore', payload: { zoneId: 'wasteland' } });
   r = await a.waitFor((m) => m.type === 'actionResult' && m.actionId === 'phase2-00001');
-  assert.strictEqual(r.result.reason, 'phase2-not-implemented');
-  ok('phase-2 interface reserved as explicit stub');
+  assert.strictEqual(r.result.ok, false);
+  assert.strictEqual(r.result.reason, 'locked');
+  ok('locked explore zone rejected by server (Demo 1.3)');
 
   // Disconnect pauses shared world
   const playBefore = (await a.latestState()).game.playTimeSec;

@@ -64,7 +64,8 @@ function connect(firstMessage) {
     } else if (m.type === 'moveRejected') {
       $('interactMsg').textContent = '⏸️ ' + m.reason;
     } else if (m.type === 'actionResult') {
-      $('worldMsg').textContent = m.result.ok ? '✅ 成功' :
+      $('worldMsg').textContent = m.result.ok
+        ? '✅ 成功' + (m.result.event ? '：' + m.result.event.text : '') :
         '❌ ' + (m.result.reason || '失败') + (m.duplicate ? '（重复请求已忽略）' : '');
     } else if (m.type === 'error') {
       setConnectButtonsDisabled(false); // let the player correct + retry
@@ -84,7 +85,22 @@ function connect(firstMessage) {
     $('interactMsg').textContent = '🔌 已断线，重连后恢复服务器位置。';
     $('lobby').hidden = false; $('reconnect').hidden = !identity();
     $('scavenge').disabled = true; $('buildSolar').disabled = true;
+    setSurvivalDisabled(true);
   };
+}
+function setSurvivalDisabled(disabled) {
+  ['buildBtn','researchBtn','exploreBtn','arkBtn','loadShedBtn','harvestBtn']
+    .forEach(function (id) { var el = $(id); if (el) el.disabled = disabled; });
+}
+function fillSelect(id, items, done) {
+  var el = $(id); if (!el || !items) return;
+  var cur = el.value;
+  el.innerHTML = items.map(function (it) {
+    var cost = Object.keys(it.cost || {}).map(function (k) { return k + ' ' + it.cost[k]; }).join('/');
+    return '<option value="' + it.id + '">' + it.name +
+      (done && done[it.id] ? ' ✓' : '') + (cost ? '（' + cost + '）' : '') + '</option>';
+  }).join('');
+  if (cur) el.value = cur;
 }
 function render() {
   var s = roomState; if (!s) return;
@@ -108,6 +124,18 @@ function render() {
   var playing = s.status === 'playing';
   $('scavenge').disabled = !playing;
   $('buildSolar').disabled = !playing;
+  setSurvivalDisabled(!playing);
+  if (s.catalog) {
+    fillSelect('buildSel', s.catalog.buildings, null);
+    fillSelect('techSel', s.catalog.techs, s.game.tech);
+    fillSelect('zoneSel', s.catalog.zones, s.game.explored);
+    fillSelect('arkSel', s.catalog.arkStages, s.game.ark);
+  }
+  $('crises').textContent = (s.crises && s.crises.length)
+    ? '⚠️ ' + s.crises.map(function (c) { return c.text; }).join('；') : '';
+  if (s.game.lastEvent) {
+    $('worldMsg').textContent = '🧭 ' + s.game.lastEvent.text;
+  }
 }
 function sendCurrent(obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -129,6 +157,12 @@ $('ready').onclick = function () {
 };
 $('scavenge').onclick = function () { sendAction('scavenge'); };
 $('buildSolar').onclick = function () { sendAction('build', { buildingId: 'solar' }); };
+$('buildBtn').onclick = function () { sendAction('build', { buildingId: $('buildSel').value }); };
+$('researchBtn').onclick = function () { sendAction('research', { techId: $('techSel').value }); };
+$('exploreBtn').onclick = function () { sendAction('explore', { zoneId: $('zoneSel').value }); };
+$('arkBtn').onclick = function () { sendAction('repairArk', { stageId: $('arkSel').value }); };
+$('loadShedBtn').onclick = function () { sendAction('crisisAction', { crisisId: 'load-shed' }); };
+$('harvestBtn').onclick = function () { sendAction('crisisAction', { crisisId: 'emergency-harvest' }); };
 $('copyCode').onclick = function () {
   if (navigator.clipboard) navigator.clipboard.writeText($('roomCode').textContent);
 };

@@ -1,5 +1,17 @@
 # 版本记录
 
+## Demo 1.3 第一阶段 — 2026-12-21（demo-1.3，待复审）
+- PR #5/#6 已按序合并入 demo-1.0.1（8a826a8 / 8fb68c9）；
+  合并后干净环境 npm ci + npm test 16 文件 167 项全绿，
+  冻结 build md5 未变
+- 合作生存接通：research / explore / crisisAction（含维修故障）/
+  repairArk 走服务器权威 + (playerId, actionId) 幂等通道；
+  storyChoice 仍 stub（待双人确认规则）
+- 客户端合作面板：建造/科技/探索/方舟/危机按钮 + 危机状态；
+  服务器下发只读 catalog
+- 新增 tests/coop-1.3.test.js 9 项；部署与真双手机验收准备
+  docs/demo-1.3-deployment-and-real-device.md（真机/公网未测）
+
 ## Demo 1.2 第二次复审修复 — 2026-12-21（demo-1.2，未合并）
 - 修复 coop/coop.js 客户端 WebSocket 竞态：局部 socket + 回调
   有效性校验，旧 socket 延迟 open/message/close 不再发送旧请求、

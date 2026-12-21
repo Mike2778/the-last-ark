@@ -15,8 +15,9 @@
      the same actionId may be retried once the world resumes.
    - Identity: server issues playerId + 256-bit token; only the
      SHA-256 hash is stored. Nickname is display-only.
-   Phase 2 interfaces (explore/research/story/crisis/ark) are reserved
-   in ACTION_HANDLERS as explicit stubs, not half-implemented. */
+   Demo 1.3: research/explore/crisisAction/repairArk are wired through
+   the same authoritative core + idempotency channel. storyChoice stays
+   an explicit stub until the two-player confirm rule is approved. */
 const crypto = require('node:crypto');
 const Core = require('../src/game-core.js');
 const Scene = require('./scene.js');
@@ -80,6 +81,8 @@ class Room {
         slot: i, x: p.pos.x, y: p.pos.y, dir: p.pos.dir, moving: !!p.pos.moving,
       })),
       game: this.game,
+      catalog: CATALOG,
+      crises: Core.crisisStatus(this.game),
     };
   }
   bothOnline() {
@@ -92,8 +95,18 @@ class Room {
   }
 }
 
-/* Phase-1 enabled actions run through the authoritative core.
-   Phase-2 stubs reserve the protocol shape without unstable gameplay. */
+/* Read-only catalog so clients can label shared-survival actions.
+   Costs shown are base costs; the server/core remain authoritative. */
+const CATALOG = {
+  buildings: Object.entries(Core.BUILDINGS).map(([id, b]) => ({ id, name: b.name || id, cost: b.cost })),
+  techs: Core.TECHS.map((t) => ({ id: t.id, name: t.name || t.id, cost: t.cost })),
+  zones: Core.ZONES.map((z) => ({ id: z.id, name: z.name || z.id, cost: z.cost })),
+  arkStages: Core.ARK_STAGES.map((a) => ({ id: a.id, name: a.name || a.id, cost: a.cost })),
+};
+
+/* Enabled actions run through the authoritative core. Every handler
+   validates availability first, so illegal/unlocked/unaffordable
+   intents are rejected server-side; claimQuests after each settle. */
 const ACTION_HANDLERS = {
   scavenge(room) {
     const amount = Core.scavenge(room.game);
@@ -108,12 +121,44 @@ const ACTION_HANDLERS = {
     if (ok) Core.claimQuests(room.game);
     return { ok };
   },
-  // --- Phase 2 reserved interfaces (shared tech/map/story/crisis/ark) ---
-  explore() { return { ok: false, reason: 'phase2-not-implemented' }; },
-  research() { return { ok: false, reason: 'phase2-not-implemented' }; },
+  // --- Demo 1.3 shared survival (P1) ---
+  research(room, payload) {
+    const id = String(payload.techId || '');
+    const avail = Core.researchAvailable(room.game, id);
+    if (!avail.ok) return { ok: false, reason: avail.reason, missing: avail.missing };
+    const ok = Core.research(room.game, id);
+    if (ok) Core.claimQuests(room.game);
+    return { ok, techId: id };
+  },
+  explore(room, payload) {
+    const id = String(payload.zoneId || '');
+    const avail = Core.zoneAvailable(room.game, id);
+    if (!avail.ok) return { ok: false, reason: avail.reason, missing: avail.missing };
+    // Server-side seeded RNG inside core; clients never roll dice.
+    const ok = Core.explore(room.game, id);
+    if (ok) Core.claimQuests(room.game);
+    return { ok, zoneId: id, event: ok ? room.game.lastEvent : null };
+  },
+  crisisAction(room, payload) {
+    const id = String(payload.crisisId || '');
+    if (id === 'repair-fault') {
+      const buildingId = String(payload.buildingId || '');
+      const ok = Core.repairFault(room.game, buildingId);
+      return { ok, crisisId: id, buildingId, reason: ok ? null : 'cannot-repair' };
+    }
+    const r = Core.crisisAction(room.game, id);
+    return { ...r, crisisId: id };
+  },
+  repairArk(room, payload) {
+    const id = String(payload.stageId || '');
+    const avail = Core.arkAvailable(room.game, id);
+    if (!avail.ok) return { ok: false, reason: avail.reason, missing: avail.missing };
+    const ok = Core.repairArk(room.game, id);
+    if (ok) Core.claimQuests(room.game);
+    return { ok, stageId: id };
+  },
+  // Story needs an approved two-player confirm rule; not half-built.
   storyChoice() { return { ok: false, reason: 'phase2-not-implemented' }; },
-  crisisAction() { return { ok: false, reason: 'phase2-not-implemented' }; },
-  repairArk() { return { ok: false, reason: 'phase2-not-implemented' }; },
 };
 
 class RoomManager {
