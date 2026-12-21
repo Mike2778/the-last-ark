@@ -46,7 +46,7 @@ function render() {
     html += '<div class="card"><div>' + (state.questsDone[q.id] ? '✅ ' : C.questAvailable(state, q) ? '⬜ ' : '🔒 ') + q.name +
       '<small>奖励 ' + costText(q.reward) + '</small></div></div>';
   });
-  if (state.won) html += '<div class="card"><div>🎉 方舟启航！Demo 0.7 通关</div></div>';
+  if (state.won) html += '<div class="card"><div>🎉 方舟启航！Demo 0.8 通关</div></div>';
   $('panel').innerHTML = html;
 }
 document.addEventListener('click', function (e) {

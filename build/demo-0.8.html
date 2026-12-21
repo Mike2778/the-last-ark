@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>最后的方舟 The Last Ark · Demo 0.8</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0 auto;max-width:480px;padding:12px;padding-bottom:env(safe-area-inset-bottom);
+ font-family:ui-monospace,Menlo,monospace;background:#0b1026;color:#e8f6ff;image-rendering:pixelated}
+h1{font-size:22px;margin:4px 0}header p{opacity:.7;margin:0 0 10px;font-size:12px}
+#res{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
+#res div{background:#16204a;border:2px solid #2de2e6;padding:8px 4px;text-align:center;font-size:13px}
+button{min-height:48px;font:inherit;background:#1b2a5e;color:#fff;border:2px solid #2de2e6;border-radius:0;cursor:pointer}
+button:disabled{opacity:.4}#scavenge{width:100%;font-size:18px;background:#5e1b4d}
+#tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
+#tabs .on{background:#2de2e6;color:#06121f}
+.card{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#121a3d;
+ border:2px solid #334;margin:6px 0;padding:10px}.card small{opacity:.75;display:block}
+footer{display:flex;gap:6px;align-items:center;margin-top:12px}#msg{font-size:12px;opacity:.85}
+@media (max-width:360px){#res{grid-template-columns:repeat(2,1fr)}h1{font-size:19px}}
+
+</style></head>
+<body>
+<header><h1>🚀 最后的方舟</h1><p>Demo 0.8 · 像素科幻生存增量</p></header>
+<section id="res" aria-label="资源"></section>
+<button id="scavenge">⛏️ 搜刮废料 (+1)</button>
+<nav id="tabs">
+  <button data-tab="build" class="on">建造</button><button data-tab="explore">探索</button><button data-tab="quests">任务</button>
+</nav>
+<main id="panel"></main>
+<footer><button id="save">💾 存档</button><button id="reset">🗑️ 重置</button><span id="msg"></span></footer>
+<script>
+/* GENERATED from balance.json by scripts/build-balance.js — do not edit by hand. */
+(function (root) { root.ArkBalance = {
+  "_comment": "《最后的方舟》数值表 — 唯一数据源。改完运行 npm run build:balance 生成 balance.js（浏览器用），tests/balance.test.js 会校验两者同步。",
+  "starting": {
+    "resources": {
+      "scrap": 0,
+      "food": 10,
+      "data": 0
+    },
+    "buildings": {
+      "solar": 1
+    }
+  },
+  "energy": {
+    "baseCapacity": 100,
+    "initialStored": 0
+  },
+  "offlineCapHours": 8,
+  "scavengeAmount": 1,
+  "buildings": {
+    "solar": {
+      "name": "太阳能阵列",
+      "cost": {
+        "scrap": 10
+      },
+      "energyProduction": 2,
+      "energyConsumption": 0,
+      "storageCapacity": 0,
+      "rate": {}
+    },
+    "miner": {
+      "name": "采矿机",
+      "cost": {
+        "scrap": 15
+      },
+      "energyProduction": 0,
+      "energyConsumption": 1,
+      "storageCapacity": 0,
+      "rate": {
+        "scrap": 0.5
+      }
+    },
+    "farm": {
+      "name": "水培农场",
+      "cost": {
+        "scrap": 20
+      },
+      "energyProduction": 0,
+      "energyConsumption": 1,
+      "storageCapacity": 0,
+      "rate": {
+        "food": 0.4
+      }
+    },
+    "lab": {
+      "name": "研究舱",
+      "cost": {
+        "scrap": 40,
+        "food": 10
+      },
+      "energyProduction": 0,
+      "energyConsumption": 2,
+      "storageCapacity": 0,
+      "rate": {
+        "data": 0.2
+      }
+    },
+    "engine": {
+      "name": "方舟引擎",
+      "cost": {
+        "scrap": 200,
+        "data": 50
+      },
+      "energyProduction": 0,
+      "energyConsumption": 5,
+      "storageCapacity": 0,
+      "rate": {}
+    }
+  },
+  "zones": [
+    {
+      "id": "dock",
+      "name": "残骸码头",
+      "cost": {
+        "food": 0
+      },
+      "reward": {
+        "scrap": 20
+      },
+      "requires": [],
+      "repeatable": false,
+      "maxCompletions": 1,
+      "cooldownSec": 0,
+      "events": []
+    },
+    {
+      "id": "reactor",
+      "name": "反应堆区",
+      "cost": {
+        "food": 30
+      },
+      "reward": {
+        "scrap": 60,
+        "data": 10
+      },
+      "requires": [
+        "dock"
+      ],
+      "repeatable": false,
+      "maxCompletions": 1,
+      "cooldownSec": 0,
+      "events": []
+    },
+    {
+      "id": "bridge",
+      "name": "舰桥",
+      "cost": {
+        "food": 80
+      },
+      "reward": {
+        "data": 40
+      },
+      "requires": [
+        "reactor"
+      ],
+      "repeatable": false,
+      "maxCompletions": 1,
+      "cooldownSec": 0,
+      "events": []
+    },
+    {
+      "id": "ark",
+      "name": "方舟核心",
+      "cost": {
+        "food": 150
+      },
+      "reward": {
+        "data": 80
+      },
+      "requires": [
+        "bridge"
+      ],
+      "repeatable": false,
+      "maxCompletions": 1,
+      "cooldownSec": 0,
+      "events": []
+    }
+  ],
+  "quests": [
+    {
+      "id": "q1",
+      "name": "收集 30 废料",
+      "requires": [],
+      "condition": {
+        "type": "resource",
+        "resource": "scrap",
+        "gte": 30
+      },
+      "reward": {
+        "food": 10
+      }
+    },
+    {
+      "id": "q2",
+      "name": "建造采矿机",
+      "requires": [
+        "q1"
+      ],
+      "condition": {
+        "type": "building",
+        "building": "miner",
+        "gte": 1
+      },
+      "reward": {
+        "scrap": 20
+      }
+    },
+    {
+      "id": "q3",
+      "name": "探索反应堆区",
+      "requires": [
+        "q2"
+      ],
+      "condition": {
+        "type": "explored",
+        "zone": "reactor",
+        "gte": 1
+      },
+      "reward": {
+        "data": 15
+      }
+    },
+    {
+      "id": "q4",
+      "name": "建造方舟引擎（通关）",
+      "requires": [
+        "q3"
+      ],
+      "condition": {
+        "type": "building",
+        "building": "engine",
+        "gte": 1
+      },
+      "reward": {}
+    }
+  ]
+}; })(typeof self !== "undefined" ? self : this);
+
+</script>
+<script>
+/* 《最后的方舟》The Last Ark - Demo 0.8 core logic (pure, testable in Node + browser) */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./balance.json'));
+  else {
+    if (!root.ArkBalance) throw new Error('ArkBalance missing: load balance.js before game-core.js');
+    root.ArkCore = factory(root.ArkBalance);
+  }
+})(typeof self !== 'undefined' ? self : this, function (BALANCE) {
+  'use strict';
+  var SAVE_VERSION = 8;
+  var MIN_SUPPORTED_SAVE = 7;
+  var BUILDINGS = BALANCE.buildings;
+  var ZONES = BALANCE.zones;
+  var QUESTS = BALANCE.quests;
+  function newState(now) {
+    var t = (typeof now === 'number') ? now : Date.now();
+    return { saveVersion: SAVE_VERSION, version: SAVE_VERSION,
+      resources: Object.assign({}, BALANCE.starting.resources),
+      energy: { stored: BALANCE.energy.initialStored, capacity: BALANCE.energy.baseCapacity },
+      buildings: Object.assign({ solar: 0, miner: 0, farm: 0, lab: 0, engine: 0 }, BALANCE.starting.buildings),
+      explored: {}, exploreCooldownUntil: {}, questsDone: {}, clicks: 0, startedAt: t, lastTick: t, won: false };
+  }
+  function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
+  function clampNonNeg(v, dflt) { return Math.max(0, num(v, dflt)); }
+  /* Migrate any supported save (v7+) to the current shape. Returns null for
+     unsupported/corrupt shapes. Never mutates the input object. */
+  function migrateSave(raw, now) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var v = (typeof raw.saveVersion === 'number') ? raw.saveVersion : raw.version;
+    if (typeof v !== 'number' || v < MIN_SUPPORTED_SAVE || v > SAVE_VERSION) return null;
+    if (!raw.resources || typeof raw.resources !== 'object') return null;
+    if (!raw.buildings || typeof raw.buildings !== 'object') return null;
+    var t = (typeof now === 'number') ? now : Date.now();
+    var s = newState(t);
+    s.resources.scrap = clampNonNeg(raw.resources.scrap, 0);
+    s.resources.food = clampNonNeg(raw.resources.food, 0);
+    s.resources.data = clampNonNeg(raw.resources.data, 0);
+    if (raw.energy && typeof raw.energy === 'object') {
+      s.energy.capacity = Math.max(0, num(raw.energy.capacity, s.energy.capacity));
+      s.energy.stored = Math.min(s.energy.capacity, clampNonNeg(raw.energy.stored, 0));
+    }
+    for (var b in BUILDINGS) s.buildings[b] = Math.floor(clampNonNeg(raw.buildings[b], 0));
+    if (raw.explored && typeof raw.explored === 'object')
+      for (var z in raw.explored) if (raw.explored[z]) s.explored[z] = (typeof raw.explored[z] === 'number') ? Math.floor(raw.explored[z]) : 1;
+    if (raw.exploreCooldownUntil && typeof raw.exploreCooldownUntil === 'object')
+      for (var c in raw.exploreCooldownUntil) s.exploreCooldownUntil[c] = num(raw.exploreCooldownUntil[c], 0);
+    if (raw.questsDone && typeof raw.questsDone === 'object')
+      for (var q in raw.questsDone) if (raw.questsDone[q]) s.questsDone[q] = true;
+    s.clicks = Math.floor(clampNonNeg(raw.clicks, 0));
+    s.startedAt = num(raw.startedAt, t);
+    s.lastTick = num(raw.lastTick, t);
+    s.won = !!raw.won || s.buildings.engine >= 1;
+    s.saveVersion = SAVE_VERSION; s.version = SAVE_VERSION;
+    return s;
+  }
+  /* ---- Energy economy ----
+     Concepts: production P/s, consumption C/s, stored inventory, capacity.
+     Tick calculation order (dt seconds):
+       1. P = sum(energyProduction), C = sum(energyConsumption), net = P - C
+       2. capacity = baseCapacity + sum(storageCapacity of buildings)
+       3. net >= 0: facilities powered whole dt; stored = min(capacity, stored + net*dt)
+       4. net < 0: deficit = -net; powered for min(dt, stored/deficit) seconds,
+          stored decreases by deficit*poweredSeconds (never below 0);
+          remaining seconds facilities are halted (no production, no debt).
+       5. resources gain rate * poweredSeconds.
+     Invariants: 0 <= stored <= capacity; resources never go negative here. */
+  function energyInfo(s) {
+    var prod = 0, cons = 0, cap = BALANCE.energy.baseCapacity;
+    for (var k in BUILDINGS) {
+      var n = s.buildings[k] || 0;
+      prod += BUILDINGS[k].energyProduction * n;
+      cons += BUILDINGS[k].energyConsumption * n;
+      cap += (BUILDINGS[k].storageCapacity || 0) * n;
+    }
+    var stored = Math.min(cap, Math.max(0, (s.energy && s.energy.stored) || 0));
+    return { production: prod, consumption: cons, net: prod - cons,
+      stored: stored, capacity: cap, powered: (prod - cons) >= 0 || stored > 0 };
+  }
+  function energyBalance(s) { return energyInfo(s).net; }
+  function rates(s) { // per-second rates while powered
+    var r = { scrap: 0, food: 0, data: 0 };
+    for (var k in BUILDINGS) for (var res in BUILDINGS[k].rate)
+      r[res] += BUILDINGS[k].rate[res] * (s.buildings[k] || 0);
+    return r;
+  }
+  function tick(s, dtSec) {
+    if (!(dtSec > 0) || !isFinite(dtSec)) return s;
+    if (!s.energy) s.energy = { stored: 0, capacity: BALANCE.energy.baseCapacity };
+    var info = energyInfo(s);
+    var poweredSec;
+    if (info.net >= 0) {
+      poweredSec = dtSec;
+      s.energy.stored = Math.min(info.capacity, info.stored + info.net * dtSec);
+    } else {
+      poweredSec = Math.min(dtSec, info.stored / (-info.net));
+      s.energy.stored = Math.max(0, info.stored + info.net * poweredSec);
+    }
+    s.energy.capacity = info.capacity;
+    var r = rates(s);
+    for (var res in r) s.resources[res] = Math.max(0, s.resources[res] + r[res] * poweredSec);
+    s.lastTick += dtSec * 1000;
+    return s;
+  }
+  function canAfford(s, cost) { for (var k in cost) if ((s.resources[k] || 0) < cost[k]) return false; return true; }
+  function pay(s, cost) { for (var k in cost) s.resources[k] -= cost[k]; }
+  function build(s, id) {
+    var b = BUILDINGS[id]; if (!b || !canAfford(s, b.cost)) return false;
+    pay(s, b.cost); s.buildings[id] = (s.buildings[id] || 0) + 1;
+    if (id === 'engine') s.won = true;
+    return true;
+  }
+  /* ---- Exploration & quests: data-driven, extensible ----
+     Zone fields: requires[] (zone ids), repeatable, maxCompletions,
+       cooldownSec, events[] (reserved for random-event tables).
+     Quest fields: requires[] (quest ids, chain), condition DSL:
+       {type:'resource'|'building'|'explored'|'clicks', ..., gte} */
+  function zoneById(id) { return ZONES.filter(function (x) { return x.id === id; })[0] || null; }
+  function zoneAvailable(s, zoneId, now) {
+    var z = zoneById(zoneId);
+    if (!z) return { ok: false, reason: 'unknown-zone' };
+    var missing = (z.requires || []).filter(function (r) { return !s.explored[r]; });
+    if (missing.length) return { ok: false, reason: 'locked', missing: missing };
+    var done = s.explored[zoneId] || 0;
+    var max = z.repeatable ? (z.maxCompletions || Infinity) : 1;
+    if (done >= max) return { ok: false, reason: 'completed' };
+    var t = (typeof now === 'number') ? now : Date.now();
+    if (s.exploreCooldownUntil && s.exploreCooldownUntil[zoneId] > t)
+      return { ok: false, reason: 'cooldown', until: s.exploreCooldownUntil[zoneId] };
+    if (!canAfford(s, z.cost)) return { ok: false, reason: 'unaffordable' };
+    return { ok: true, reason: null };
+  }
+  function explore(s, zoneId, now) {
+    var z = zoneById(zoneId);
+    if (!z || !zoneAvailable(s, zoneId, now).ok) return false;
+    pay(s, z.cost);
+    s.explored[zoneId] = (s.explored[zoneId] || 0) + 1;
+    if (z.cooldownSec > 0) {
+      if (!s.exploreCooldownUntil) s.exploreCooldownUntil = {};
+      s.exploreCooldownUntil[zoneId] = ((typeof now === 'number') ? now : Date.now()) + z.cooldownSec * 1000;
+    }
+    for (var k in z.reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + z.reward[k]);
+    return true;
+  }
+  function checkCondition(s, cond) {
+    if (!cond) return false;
+    var v;
+    if (cond.type === 'resource') v = s.resources[cond.resource] || 0;
+    else if (cond.type === 'building') v = s.buildings[cond.building] || 0;
+    else if (cond.type === 'explored') v = s.explored[cond.zone] || 0;
+    else if (cond.type === 'clicks') v = s.clicks || 0;
+    else return false;
+    return v >= (cond.gte || 0);
+  }
+  function questAvailable(s, q) {
+    return (q.requires || []).every(function (r) { return !!s.questsDone[r]; });
+  }
+  function claimQuests(s) {
+    var claimed = [], progressed = true;
+    while (progressed) { // chain: completing q1 may unlock q2 in same pass
+      progressed = false;
+      QUESTS.forEach(function (q) {
+        if (!s.questsDone[q.id] && questAvailable(s, q) && checkCondition(s, q.condition)) {
+          s.questsDone[q.id] = true;
+          for (var k in q.reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + q.reward[k]);
+          claimed.push(q.id); progressed = true;
+        }
+      });
+    }
+    return claimed;
+  }
+  function serialize(s) { return JSON.stringify(s); }
+  /* Parse + migrate + apply capped offline progress.
+     Returns {ok, state, migratedFrom, error}; never throws. */
+  function parseSave(json, now) {
+    if (typeof json !== 'string' || !json) return { ok: false, state: null, error: 'empty' };
+    var raw;
+    try { raw = JSON.parse(json); } catch (e) { return { ok: false, state: null, error: 'invalid-json' }; }
+    var from = raw && (typeof raw.saveVersion === 'number' ? raw.saveVersion : raw.version);
+    var s = migrateSave(raw, now);
+    if (!s) return { ok: false, state: null, error: 'unsupported-or-corrupt' };
+    var t = (typeof now === 'number') ? now : Date.now();
+    var dt = Math.min(Math.max((t - s.lastTick) / 1000, 0), BALANCE.offlineCapHours * 3600);
+    tick(s, dt);
+    if (dt > 0) s.lastTick = t;
+    return { ok: true, state: s, migratedFrom: (from !== SAVE_VERSION ? from : null), error: null };
+  }
+  /* Corrupt-save recovery: primary -> backup -> fresh state.
+     Returns {state, source: 'primary'|'backup'|'new', error, migratedFrom}. */
+  function recoverSave(primaryJson, backupJson, now) {
+    var p = parseSave(primaryJson, now);
+    if (p.ok) return { state: p.state, source: 'primary', error: null, migratedFrom: p.migratedFrom };
+    var b = parseSave(backupJson, now);
+    if (b.ok) return { state: b.state, source: 'backup', error: p.error, migratedFrom: b.migratedFrom };
+    return { state: newState(now), source: 'new', error: p.error, migratedFrom: null };
+  }
+  function deserialize(json, now) {
+    var r = parseSave(json, now);
+    return r.ok ? r.state : null;
+  }
+  return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
+    newState: newState, energyBalance: energyBalance, energyInfo: energyInfo, rates: rates, tick: tick,
+    canAfford: canAfford, build: build, explore: explore, zoneAvailable: zoneAvailable,
+    claimQuests: claimQuests, questAvailable: questAvailable, checkCondition: checkCondition,
+    serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,
+    parseSave: parseSave, recoverSave: recoverSave, MIN_SUPPORTED_SAVE: MIN_SUPPORTED_SAVE };
+});
+
+</script>
+<script>
+'use strict';
+var C = window.ArkCore;
+var KEY = 'the-last-ark-save-v8', BACKUP_KEY = KEY + '-backup', LEGACY_KEY = 'the-last-ark-save-v7';
+/* Load: v8 primary -> v8 backup -> legacy v7 (migrated) -> fresh. */
+var recovered = C.recoverSave(localStorage.getItem(KEY), localStorage.getItem(BACKUP_KEY));
+var state = recovered.state;
+if (recovered.source === 'new') {
+  var legacy = C.parseSave(localStorage.getItem(LEGACY_KEY));
+  if (legacy.ok) state = legacy.state;
+}
+function persist() {
+  var prev = localStorage.getItem(KEY);
+  if (prev && C.parseSave(prev).ok) localStorage.setItem(BACKUP_KEY, prev); // keep last good save
+  localStorage.setItem(KEY, C.serialize(state));
+}
+var tab = 'build', last = Date.now();
+var $ = function (id) { return document.getElementById(id); };
+function fmt(n) { return Math.floor(n).toLocaleString(); }
+function costText(c) { return Object.keys(c).map(function (k) { return k + ' ' + c[k]; }).join(' · ') || '免费'; }
+function energyCell() {
+  var e = C.energyInfo(state);
+  return '<div>⚡ 能源<br><b>' + Math.floor(e.stored) + '/' + e.capacity + '</b><br>' +
+    (e.net >= 0 ? '+' + e.net + '/s 正常' : e.net + '/s ' + (e.stored > 0 ? '耗储能' : '停产!')) + '</div>';
+}
+function render() {
+  var r = C.rates(state);
+  $('res').innerHTML =
+    '<div>🔩 废料<br><b>' + fmt(state.resources.scrap) + '</b><br>+' + r.scrap.toFixed(1) + '/s</div>' +
+    '<div>🥫 食物<br><b>' + fmt(state.resources.food) + '</b><br>+' + r.food.toFixed(1) + '/s</div>' +
+    '<div>💾 数据<br><b>' + fmt(state.resources.data) + '</b><br>+' + r.data.toFixed(1) + '/s</div>' +
+    energyCell();
+  var html = '';
+  if (tab === 'build') Object.keys(C.BUILDINGS).forEach(function (id) {
+    var b = C.BUILDINGS[id];
+    html += '<div class="card"><div>' + b.name + ' ×' + state.buildings[id] +
+      '<small>成本 ' + costText(b.cost) + ' · 能源 ' + (b.energy > 0 ? '+' : '') + b.energy + '</small></div>' +
+      '<button data-build="' + id + '"' + (C.canAfford(state, b.cost) ? '' : ' disabled') + '>建造</button></div>';
+  });
+  if (tab === 'explore') C.ZONES.forEach(function (z) {
+    var a = C.zoneAvailable(state, z.id);
+    var label = a.ok ? '探索' : (a.reason === 'completed' ? '已探索' : a.reason === 'locked' ? '未解锁' : a.reason === 'cooldown' ? '冷却中' : '资源不足');
+    html += '<div class="card"><div>' + z.name + '<small>消耗 ' + costText(z.cost) + ' · 奖励 ' + costText(z.reward) + '</small></div>' +
+      '<button data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') + '>' + label + '</button></div>';
+  });
+  if (tab === 'quests') C.QUESTS.forEach(function (q) {
+    html += '<div class="card"><div>' + (state.questsDone[q.id] ? '✅ ' : C.questAvailable(state, q) ? '⬜ ' : '🔒 ') + q.name +
+      '<small>奖励 ' + costText(q.reward) + '</small></div></div>';
+  });
+  if (state.won) html += '<div class="card"><div>🎉 方舟启航！Demo 0.8 通关</div></div>';
+  $('panel').innerHTML = html;
+}
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'scavenge') { state.resources.scrap += C.BALANCE.scavengeAmount; state.clicks++; }
+  if (b.dataset.tab) { tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); }); }
+  if (b.dataset.build) C.build(state, b.dataset.build);
+  if (b.dataset.zone) C.explore(state, b.dataset.zone);
+  if (b.id === 'save') { persist(); $('msg').textContent = '已存档 ' + new Date().toLocaleTimeString(); }
+  if (b.id === 'reset' && confirm('确定重置存档？')) { localStorage.removeItem(KEY); localStorage.removeItem(BACKUP_KEY); localStorage.removeItem(LEGACY_KEY); state = C.newState(); }
+  C.claimQuests(state); render();
+});
+setInterval(function () {
+  var now = Date.now(); C.tick(state, (now - last) / 1000); last = now;
+  C.claimQuests(state); render();
+}, 1000);
+setInterval(persist, 10000);
+window.addEventListener('beforeunload', persist);
+render();
+
+</script>
+</body></html>

@@ -7,3 +7,12 @@
 - 可运行单文件版 `build/index.html`
 - 自动化测试 `tests/game-core.test.js`、`tests/mobile-check.js`
 - 注：workspace 内未找到既有 Demo 0.7 文件，本版为按设定新建的初始原型，保留为 0.7 基线，不覆盖任何旧版。
+
+## Demo 0.8 第一阶段 — 2026-12-21（分支 demo-0.8，待审查）
+- 存档 saveVersion 8 + v7 迁移 + 损坏备份恢复
+- 数值外置 `src/balance.json`（生成 `balance.js`）
+- 能源经济重构：生产/消耗/库存/容量，计算顺序文档化
+- 探索/任务可扩展数据结构：前置链、条件 DSL、可重复/冷却字段
+- `build/demo-0.8.html` 单文件版；0.7 基线保留不覆盖
+- 测试扩至 6 文件 37 项，`npm test` 全绿
+- 已知未完成：CI workflow 因 App 权限未能入仓（见 phase1 报告）
