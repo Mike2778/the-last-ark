@@ -1,10 +1,11 @@
-/* 《最后的方舟》The Last Ark - Demo 0.7 core logic (pure, testable in Node + browser) */
+/* 《最后的方舟》The Last Ark - Demo 0.8 core logic (pure, testable in Node + browser) */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.ArkCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  var SAVE_VERSION = 7;
+  var SAVE_VERSION = 8;
+  var MIN_SUPPORTED_SAVE = 7;
   var BUILDINGS = {
     solar:  { name: '太阳能阵列', cost: { scrap: 10 }, energy: 2,   rate: {} },
     miner:  { name: '采矿机',     cost: { scrap: 15 }, energy: -1,  rate: { scrap: 0.5 } },
@@ -25,9 +26,43 @@
     { id: 'q4', name: '建造方舟引擎（通关）', check: function (s) { return s.buildings.engine >= 1; }, reward: {} }
   ];
   function newState(now) {
-    return { version: SAVE_VERSION, resources: { scrap: 0, food: 10, data: 0 },
+    var t = (typeof now === 'number') ? now : Date.now();
+    return { saveVersion: SAVE_VERSION, version: SAVE_VERSION,
+      resources: { scrap: 0, food: 10, data: 0 },
+      energy: { stored: 0, capacity: 100 },
       buildings: { solar: 1, miner: 0, farm: 0, lab: 0, engine: 0 },
-      explored: {}, questsDone: {}, clicks: 0, startedAt: now || Date.now(), lastTick: now || Date.now(), won: false };
+      explored: {}, questsDone: {}, clicks: 0, startedAt: t, lastTick: t, won: false };
+  }
+  function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
+  function clampNonNeg(v, dflt) { return Math.max(0, num(v, dflt)); }
+  /* Migrate any supported save (v7+) to the current shape. Returns null for
+     unsupported/corrupt shapes. Never mutates the input object. */
+  function migrateSave(raw, now) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var v = (typeof raw.saveVersion === 'number') ? raw.saveVersion : raw.version;
+    if (typeof v !== 'number' || v < MIN_SUPPORTED_SAVE || v > SAVE_VERSION) return null;
+    if (!raw.resources || typeof raw.resources !== 'object') return null;
+    if (!raw.buildings || typeof raw.buildings !== 'object') return null;
+    var t = (typeof now === 'number') ? now : Date.now();
+    var s = newState(t);
+    s.resources.scrap = clampNonNeg(raw.resources.scrap, 0);
+    s.resources.food = clampNonNeg(raw.resources.food, 0);
+    s.resources.data = clampNonNeg(raw.resources.data, 0);
+    if (raw.energy && typeof raw.energy === 'object') {
+      s.energy.capacity = Math.max(0, num(raw.energy.capacity, s.energy.capacity));
+      s.energy.stored = Math.min(s.energy.capacity, clampNonNeg(raw.energy.stored, 0));
+    }
+    for (var b in BUILDINGS) s.buildings[b] = Math.floor(clampNonNeg(raw.buildings[b], 0));
+    if (raw.explored && typeof raw.explored === 'object')
+      for (var z in raw.explored) if (raw.explored[z]) s.explored[z] = (typeof raw.explored[z] === 'number') ? Math.floor(raw.explored[z]) : 1;
+    if (raw.questsDone && typeof raw.questsDone === 'object')
+      for (var q in raw.questsDone) if (raw.questsDone[q]) s.questsDone[q] = true;
+    s.clicks = Math.floor(clampNonNeg(raw.clicks, 0));
+    s.startedAt = num(raw.startedAt, t);
+    s.lastTick = num(raw.lastTick, t);
+    s.won = !!raw.won || s.buildings.engine >= 1;
+    s.saveVersion = SAVE_VERSION; s.version = SAVE_VERSION;
+    return s;
   }
   function energyBalance(s) {
     var e = 0; for (var k in BUILDINGS) e += BUILDINGS[k].energy * (s.buildings[k] || 0); return e;
@@ -73,20 +108,37 @@
     return claimed;
   }
   function serialize(s) { return JSON.stringify(s); }
+  /* Parse + migrate + apply capped offline progress.
+     Returns {ok, state, migratedFrom, error}; never throws. */
+  function parseSave(json, now) {
+    if (typeof json !== 'string' || !json) return { ok: false, state: null, error: 'empty' };
+    var raw;
+    try { raw = JSON.parse(json); } catch (e) { return { ok: false, state: null, error: 'invalid-json' }; }
+    var from = raw && (typeof raw.saveVersion === 'number' ? raw.saveVersion : raw.version);
+    var s = migrateSave(raw, now);
+    if (!s) return { ok: false, state: null, error: 'unsupported-or-corrupt' };
+    var t = (typeof now === 'number') ? now : Date.now();
+    var dt = Math.min(Math.max((t - s.lastTick) / 1000, 0), 8 * 3600); // offline cap 8h
+    tick(s, dt);
+    if (dt > 0) s.lastTick = t;
+    return { ok: true, state: s, migratedFrom: (from !== SAVE_VERSION ? from : null), error: null };
+  }
+  /* Corrupt-save recovery: primary -> backup -> fresh state.
+     Returns {state, source: 'primary'|'backup'|'new', error, migratedFrom}. */
+  function recoverSave(primaryJson, backupJson, now) {
+    var p = parseSave(primaryJson, now);
+    if (p.ok) return { state: p.state, source: 'primary', error: null, migratedFrom: p.migratedFrom };
+    var b = parseSave(backupJson, now);
+    if (b.ok) return { state: b.state, source: 'backup', error: p.error, migratedFrom: b.migratedFrom };
+    return { state: newState(now), source: 'new', error: p.error, migratedFrom: null };
+  }
   function deserialize(json, now) {
-    try {
-      var s = JSON.parse(json);
-      if (!s || s.version !== SAVE_VERSION || !s.resources || !s.buildings) return null;
-      // offline progress, capped at 8h to avoid runaway
-      var t = (typeof now === 'number') ? now : Date.now();
-      var last = (typeof s.lastTick === 'number') ? s.lastTick : t;
-      var dt = Math.min(Math.max((t - last) / 1000, 0), 8 * 3600);
-      tick(s, dt);
-      return s;
-    } catch (e) { return null; }
+    var r = parseSave(json, now);
+    return r.ok ? r.state : null;
   }
   return { SAVE_VERSION: SAVE_VERSION, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
     newState: newState, energyBalance: energyBalance, rates: rates, tick: tick,
     canAfford: canAfford, build: build, explore: explore, claimQuests: claimQuests,
-    serialize: serialize, deserialize: deserialize };
+    serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,
+    parseSave: parseSave, recoverSave: recoverSave, MIN_SUPPORTED_SAVE: MIN_SUPPORTED_SAVE };
 });

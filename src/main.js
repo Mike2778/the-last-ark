@@ -1,6 +1,18 @@
 'use strict';
-var C = window.ArkCore, KEY = 'the-last-ark-save-v7';
-var state = C.deserialize(localStorage.getItem(KEY)) || C.newState();
+var C = window.ArkCore;
+var KEY = 'the-last-ark-save-v8', BACKUP_KEY = KEY + '-backup', LEGACY_KEY = 'the-last-ark-save-v7';
+/* Load: v8 primary -> v8 backup -> legacy v7 (migrated) -> fresh. */
+var recovered = C.recoverSave(localStorage.getItem(KEY), localStorage.getItem(BACKUP_KEY));
+var state = recovered.state;
+if (recovered.source === 'new') {
+  var legacy = C.parseSave(localStorage.getItem(LEGACY_KEY));
+  if (legacy.ok) state = legacy.state;
+}
+function persist() {
+  var prev = localStorage.getItem(KEY);
+  if (prev && C.parseSave(prev).ok) localStorage.setItem(BACKUP_KEY, prev); // keep last good save
+  localStorage.setItem(KEY, C.serialize(state));
+}
 var tab = 'build', last = Date.now();
 var $ = function (id) { return document.getElementById(id); };
 function fmt(n) { return Math.floor(n).toLocaleString(); }
@@ -37,14 +49,14 @@ document.addEventListener('click', function (e) {
   if (b.dataset.tab) { tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); }); }
   if (b.dataset.build) C.build(state, b.dataset.build);
   if (b.dataset.zone) C.explore(state, b.dataset.zone);
-  if (b.id === 'save') { localStorage.setItem(KEY, C.serialize(state)); $('msg').textContent = '已存档 ' + new Date().toLocaleTimeString(); }
-  if (b.id === 'reset' && confirm('确定重置存档？')) { localStorage.removeItem(KEY); state = C.newState(); }
+  if (b.id === 'save') { persist(); $('msg').textContent = '已存档 ' + new Date().toLocaleTimeString(); }
+  if (b.id === 'reset' && confirm('确定重置存档？')) { localStorage.removeItem(KEY); localStorage.removeItem(BACKUP_KEY); localStorage.removeItem(LEGACY_KEY); state = C.newState(); }
   C.claimQuests(state); render();
 });
 setInterval(function () {
   var now = Date.now(); C.tick(state, (now - last) / 1000); last = now;
   C.claimQuests(state); render();
 }, 1000);
-setInterval(function () { localStorage.setItem(KEY, C.serialize(state)); }, 10000);
-window.addEventListener('beforeunload', function () { localStorage.setItem(KEY, C.serialize(state)); });
+setInterval(persist, 10000);
+window.addEventListener('beforeunload', persist);
 render();
