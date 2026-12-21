@@ -1,4 +1,7 @@
-/* 《最后的方舟》The Last Ark - Demo 0.8 core logic (pure, testable in Node + browser) */
+/* 《最后的方舟》The Last Ark - Demo 0.9 core logic (pure, testable in Node + browser)
+   Systems: 5-stage quest chain with bottom-layer gating, exploration random
+   events (injectable RNG), 3-branch tech tree, crises, ark repair stages,
+   save v9 with v7/v8 migration. All numbers come from balance.json. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./balance.json'));
   else {
@@ -7,23 +10,37 @@
   }
 })(typeof self !== 'undefined' ? self : this, function (BALANCE) {
   'use strict';
-  var SAVE_VERSION = 8;
+  var SAVE_VERSION = 9;
   var MIN_SUPPORTED_SAVE = 7;
   var BUILDINGS = BALANCE.buildings;
   var ZONES = BALANCE.zones;
   var QUESTS = BALANCE.quests;
+  var TECHS = BALANCE.techs || [];
+  var ARK_STAGES = BALANCE.arkStages || [];
+  var CRISIS = BALANCE.crisis || {};
+  function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
+  function clampNonNeg(v, dflt) { return Math.max(0, num(v, dflt)); }
   function newState(now) {
     var t = (typeof now === 'number') ? now : Date.now();
     return { saveVersion: SAVE_VERSION, version: SAVE_VERSION,
       resources: Object.assign({}, BALANCE.starting.resources),
       energy: { stored: BALANCE.energy.initialStored, capacity: BALANCE.energy.baseCapacity },
-      buildings: Object.assign({ solar: 0, miner: 0, farm: 0, lab: 0, engine: 0 }, BALANCE.starting.buildings),
-      explored: {}, exploreCooldownUntil: {}, questsDone: {}, clicks: 0, startedAt: t, lastTick: t, won: false };
+      buildings: Object.assign({ solar: 0, miner: 0, farm: 0, lab: 0, battery: 0, engine: 0 }, BALANCE.starting.buildings),
+      explored: {}, exploreCooldownUntil: {}, questsDone: {}, clicks: 0,
+      tech: {}, ark: {}, faults: {}, eventsSeen: {}, crew: 1,
+      crises: { stormUntil: 0, nextStormAt: CRISIS.stormFirstAtSec || 1200, log: [] },
+      playTimeSec: 0, rngState: 0x9e3779b9, lastEvent: null,
+      startedAt: t, lastTick: t, won: false };
   }
-  function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
-  function clampNonNeg(v, dflt) { return Math.max(0, num(v, dflt)); }
-  /* Migrate any supported save (v7+) to the current shape. Returns null for
-     unsupported/corrupt shapes. Never mutates the input object. */
+  /* Deterministic PRNG (mulberry32) whose state lives in the save, so event
+     rolls are reproducible and tests can inject their own rng instead. */
+  function nextRandom(s) {
+    s.rngState = (s.rngState + 0x6d2b79f5) >>> 0;
+    var x = s.rngState;
+    x = Math.imul(x ^ (x >>> 15), x | 1);
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  }
   function migrateSave(raw, now) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     var v = (typeof raw.saveVersion === 'number') ? raw.saveVersion : raw.version;
@@ -46,6 +63,23 @@
       for (var c in raw.exploreCooldownUntil) s.exploreCooldownUntil[c] = num(raw.exploreCooldownUntil[c], 0);
     if (raw.questsDone && typeof raw.questsDone === 'object')
       for (var q in raw.questsDone) if (raw.questsDone[q]) s.questsDone[q] = true;
+    if (raw.tech && typeof raw.tech === 'object')
+      TECHS.forEach(function (t2) { if (raw.tech[t2.id]) s.tech[t2.id] = true; });
+    if (raw.ark && typeof raw.ark === 'object')
+      ARK_STAGES.forEach(function (a) { if (raw.ark[a.id]) s.ark[a.id] = true; });
+    if (raw.faults && typeof raw.faults === 'object')
+      for (var f in BUILDINGS) s.faults[f] = Math.min(s.buildings[f], Math.floor(clampNonNeg(raw.faults[f], 0)));
+    if (raw.eventsSeen && typeof raw.eventsSeen === 'object')
+      for (var e in raw.eventsSeen) if (raw.eventsSeen[e]) s.eventsSeen[e] = true;
+    s.crew = Math.max(1, Math.floor(clampNonNeg(raw.crew, 1)));
+    if (raw.crises && typeof raw.crises === 'object') {
+      s.crises.stormUntil = clampNonNeg(raw.crises.stormUntil, 0);
+      s.crises.nextStormAt = clampNonNeg(raw.crises.nextStormAt, s.crises.nextStormAt);
+      if (Array.isArray(raw.crises.log)) s.crises.log = raw.crises.log.slice(-20);
+    }
+    s.playTimeSec = clampNonNeg(raw.playTimeSec, 0);
+    if (typeof raw.rngState === 'number' && isFinite(raw.rngState)) s.rngState = raw.rngState >>> 0;
+    if (raw.lastEvent && typeof raw.lastEvent === 'object') s.lastEvent = raw.lastEvent;
     s.clicks = Math.floor(clampNonNeg(raw.clicks, 0));
     s.startedAt = num(raw.startedAt, t);
     s.lastTick = num(raw.lastTick, t);
@@ -53,33 +87,43 @@
     s.saveVersion = SAVE_VERSION; s.version = SAVE_VERSION;
     return s;
   }
-  /* ---- Energy economy ----
-     Concepts: production P/s, consumption C/s, stored inventory, capacity.
-     Tick calculation order (dt seconds):
-       1. P = sum(energyProduction), C = sum(energyConsumption), net = P - C
-       2. capacity = baseCapacity + sum(storageCapacity of buildings)
-       3. net >= 0: facilities powered whole dt; stored = min(capacity, stored + net*dt)
-       4. net < 0: deficit = -net; powered for min(dt, stored/deficit) seconds,
-          stored decreases by deficit*poweredSeconds (never below 0);
-          remaining seconds facilities are halted (no production, no debt).
-       5. resources gain rate * poweredSeconds.
-     Invariants: 0 <= stored <= capacity; resources never go negative here. */
+  /* ---- Tech effects (aggregated multipliers, all default 1 / +0) ---- */
+  function techEffects(s) {
+    var fx = { farmRate: 1, minerRate: 1, allRate: 1, solarProduction: 1,
+      consumption: 1, foodUse: 1, storageBonus: 0, exploreFoodDiscount: 1, scavenge: 1 };
+    TECHS.forEach(function (t) {
+      if (!s.tech[t.id]) return;
+      for (var k in t.effect) {
+        if (k === 'storageBonus') fx[k] += t.effect[k];
+        else if (k in fx) fx[k] *= t.effect[k];
+      }
+    });
+    return fx;
+  }
+  function effectiveCount(s, id) {
+    return Math.max(0, (s.buildings[id] || 0) - ((s.faults && s.faults[id]) || 0));
+  }
+  function stormActive(s) { return s.crises && s.playTimeSec < s.crises.stormUntil; }
+  /* ---- Energy economy (order documented in 0.8, unchanged) ----
+     Tech/storm/faults scale production & consumption before the same
+     analytic powered-seconds calculation. Invariants unchanged:
+     0 <= stored <= capacity; resources never negative from tick. */
   function energyInfo(s) {
-    var prod = 0, cons = 0, cap = BALANCE.energy.baseCapacity;
+    var fx = techEffects(s);
+    var prod = 0, cons = 0, cap = BALANCE.energy.baseCapacity + fx.storageBonus;
     for (var k in BUILDINGS) {
-      var n = s.buildings[k] || 0;
-      prod += BUILDINGS[k].energyProduction * n;
-      cons += BUILDINGS[k].energyConsumption * n;
-      cap += (BUILDINGS[k].storageCapacity || 0) * n;
+      var n = effectiveCount(s, k);
+      var p = BUILDINGS[k].energyProduction * n;
+      if (k === 'solar') p *= fx.solarProduction * (stormActive(s) ? (CRISIS.stormSolarFactor || 0.5) : 1);
+      prod += p;
+      cons += BUILDINGS[k].energyConsumption * n * fx.consumption;
+      cap += (BUILDINGS[k].storageCapacity || 0) * (s.buildings[k] || 0);
     }
     var stored = Math.min(cap, Math.max(0, (s.energy && s.energy.stored) || 0));
     return { production: prod, consumption: cons, net: prod - cons,
       stored: stored, capacity: cap, powered: (prod - cons) >= 0 || stored > 0 };
   }
   function energyBalance(s) { return energyInfo(s).net; }
-  /* Display text for one building's energy config (0.8 fields only:
-     energyProduction / energyConsumption / storageCapacity). Pure so the
-     UI card and the regression test share exactly one implementation. */
   function buildingEnergyText(b) {
     var prod = clampNonNeg(b && b.energyProduction, 0);
     var cons = clampNonNeg(b && b.energyConsumption, 0);
@@ -90,13 +134,23 @@
     if (cap > 0) parts.push('储能 +' + cap);
     return parts.length ? parts.join(' · ') : '能源 0/s';
   }
-  function rates(s) { // per-second rates while powered
+  function rates(s) {
+    var fx = techEffects(s);
     var r = { scrap: 0, food: 0, data: 0 };
-    for (var k in BUILDINGS) for (var res in BUILDINGS[k].rate)
-      r[res] += BUILDINGS[k].rate[res] * (s.buildings[k] || 0);
+    for (var k in BUILDINGS) for (var res in BUILDINGS[k].rate) {
+      var mult = fx.allRate;
+      if (k === 'miner') mult *= fx.minerRate;
+      if (k === 'farm') mult *= fx.farmRate;
+      r[res] += BUILDINGS[k].rate[res] * effectiveCount(s, k) * mult;
+    }
     return r;
   }
-  function tick(s, dtSec) {
+  function logCrisis(s, text) {
+    if (!s.crises) s.crises = { stormUntil: 0, nextStormAt: 0, log: [] };
+    s.crises.log.push({ at: Math.floor(s.playTimeSec), text: text });
+    if (s.crises.log.length > 20) s.crises.log = s.crises.log.slice(-20);
+  }
+  function tick(s, dtSec, rng) {
     if (!(dtSec > 0) || !isFinite(dtSec)) return s;
     if (!s.energy) s.energy = { stored: 0, capacity: BALANCE.energy.baseCapacity };
     var info = energyInfo(s);
@@ -111,27 +165,114 @@
     s.energy.capacity = info.capacity;
     var r = rates(s);
     for (var res in r) s.resources[res] = Math.max(0, s.resources[res] + r[res] * poweredSec);
+    /* Crew eats only while facilities are powered; food shortage never
+       halts production (no soft-lock), it only weakens manual scavenging. */
+    var fx = techEffects(s);
+    var foodUse = (CRISIS.foodPerCrewPerSec || 0) * (s.crew || 1) * fx.foodUse * poweredSec;
+    s.resources.food = Math.max(0, s.resources.food - foodUse);
+    s.playTimeSec += dtSec;
+    /* Storm scheduling advances on online-sized ticks only; a long offline
+       jump does not retroactively storm the base (crew shelters). */
+    if (dtSec <= 300 && s.crises) {
+      var roll = (typeof rng === 'function') ? rng : function () { return nextRandom(s); };
+      if (s.crises.stormUntil > 0 && s.playTimeSec >= s.crises.stormUntil) {
+        s.crises.stormUntil = 0;
+        logCrisis(s, '尘暴结束');
+        if (roll() < 0.35) applyFault(s, roll);
+      }
+      if (!stormActive(s) && s.playTimeSec >= s.crises.nextStormAt) {
+        s.crises.stormUntil = s.playTimeSec + (CRISIS.stormDurationSec || 180);
+        var iv = CRISIS.stormIntervalSec || [1500, 2400];
+        s.crises.nextStormAt = s.crises.stormUntil + iv[0] + roll() * (iv[1] - iv[0]);
+        logCrisis(s, '尘暴来袭：太阳能出力下降');
+      }
+    }
     s.lastTick += dtSec * 1000;
     return s;
   }
+  function applyFault(s, rng) {
+    var owned = Object.keys(BUILDINGS).filter(function (id) {
+      return id !== 'engine' && effectiveCount(s, id) > 0;
+    });
+    if (!owned.length) return null;
+    var id = owned[Math.min(owned.length - 1, Math.floor(rng() * owned.length))];
+    s.faults[id] = (s.faults[id] || 0) + 1;
+    logCrisis(s, BUILDINGS[id].name + ' 发生故障，停机待修');
+    return id;
+  }
   function canAfford(s, cost) { for (var k in cost) if ((s.resources[k] || 0) < cost[k]) return false; return true; }
   function pay(s, cost) { for (var k in cost) s.resources[k] -= cost[k]; }
+  function gain(s, reward, scale) {
+    for (var k in reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + reward[k] * (scale || 1));
+  }
+  /* ---- Bottom-layer gating: every mutating action validates its own
+     prerequisites here, not just in the UI. ---- */
+  function missingRequires(s, req) {
+    var missing = [];
+    if (!req) return missing;
+    (req.quests || []).forEach(function (q) { if (!s.questsDone[q]) missing.push('quest:' + q); });
+    (req.zones || []).forEach(function (z) { if (!s.explored[z]) missing.push('zone:' + z); });
+    (req.techs || []).forEach(function (t) { if (!s.tech[t]) missing.push('tech:' + t); });
+    (req.ark || []).forEach(function (a) { if (!s.ark[a]) missing.push('ark:' + a); });
+    if (req.buildings) for (var b in req.buildings)
+      if ((s.buildings[b] || 0) < req.buildings[b]) missing.push('building:' + b);
+    return missing;
+  }
+  function buildingCost(s, id) {
+    var b = BUILDINGS[id]; if (!b) return null;
+    var growth = Math.pow(b.costGrowth || 1, s.buildings[id] || 0);
+    var cost = {};
+    for (var k in b.cost) cost[k] = Math.ceil(b.cost[k] * growth);
+    return cost;
+  }
+  function buildAvailable(s, id) {
+    var b = BUILDINGS[id];
+    if (!b) return { ok: false, reason: 'unknown-building' };
+    if (b.maxCount && (s.buildings[id] || 0) >= b.maxCount) return { ok: false, reason: 'max-count' };
+    var missing = missingRequires(s, b.requires);
+    if (missing.length) return { ok: false, reason: 'locked', missing: missing };
+    if (!canAfford(s, buildingCost(s, id))) return { ok: false, reason: 'unaffordable' };
+    return { ok: true, reason: null };
+  }
   function build(s, id) {
-    var b = BUILDINGS[id]; if (!b || !canAfford(s, b.cost)) return false;
-    pay(s, b.cost); s.buildings[id] = (s.buildings[id] || 0) + 1;
+    if (!buildAvailable(s, id).ok) return false;
+    pay(s, buildingCost(s, id));
+    s.buildings[id] = (s.buildings[id] || 0) + 1;
     if (id === 'engine') s.won = true;
     return true;
   }
-  /* ---- Exploration & quests: data-driven, extensible ----
-     Zone fields: requires[] (zone ids), repeatable, maxCompletions,
-       cooldownSec, events[] (reserved for random-event tables).
-     Quest fields: requires[] (quest ids, chain), condition DSL:
-       {type:'resource'|'building'|'explored'|'clicks', ..., gte} */
+  function scavenge(s) {
+    var fx = techEffects(s);
+    var amount = BALANCE.scavengeAmount * fx.scavenge *
+      (1 + Math.max(0, (s.crew || 1) - 1) * 0.5) *
+      (s.resources.food > 0 ? 1 : 0.5); // food shortage weakens, never blocks
+    s.resources.scrap += amount;
+    s.clicks++;
+    return amount;
+  }
+  function repairFault(s, id) {
+    if (!s.faults || !(s.faults[id] > 0)) return false;
+    var cost = CRISIS.faultRepairCost || { scrap: 50 };
+    if (!canAfford(s, cost)) return false;
+    pay(s, cost);
+    s.faults[id]--;
+    return true;
+  }
+  /* ---- Exploration + random events ---- */
   function zoneById(id) { return ZONES.filter(function (x) { return x.id === id; })[0] || null; }
+  function zoneCost(s, z) {
+    var fx = techEffects(s);
+    var cost = {};
+    for (var k in z.cost) cost[k] = (k === 'food') ? Math.ceil(z.cost[k] * fx.exploreFoodDiscount) : z.cost[k];
+    return cost;
+  }
   function zoneAvailable(s, zoneId, now) {
     var z = zoneById(zoneId);
     if (!z) return { ok: false, reason: 'unknown-zone' };
-    var missing = (z.requires || []).filter(function (r) { return !s.explored[r]; });
+    var missing = (z.requires || []).filter(function (r) { return !s.explored[r]; })
+      .map(function (r) { return 'zone:' + r; })
+      .concat((z.questRequires || []).filter(function (q) { return !s.questsDone[q]; })
+        .map(function (q) { return 'quest:' + q; }));
     if (missing.length) return { ok: false, reason: 'locked', missing: missing };
     var done = s.explored[zoneId] || 0;
     var max = z.repeatable ? (z.maxCompletions || Infinity) : 1;
@@ -139,21 +280,50 @@
     var t = (typeof now === 'number') ? now : Date.now();
     if (s.exploreCooldownUntil && s.exploreCooldownUntil[zoneId] > t)
       return { ok: false, reason: 'cooldown', until: s.exploreCooldownUntil[zoneId] };
-    if (!canAfford(s, z.cost)) return { ok: false, reason: 'unaffordable' };
+    if (!canAfford(s, zoneCost(s, z))) return { ok: false, reason: 'unaffordable' };
     return { ok: true, reason: null };
   }
-  function explore(s, zoneId, now) {
+  function rollEvent(s, z, rng) {
+    var pool = (z.events || []).filter(function (e) { return !(e.once && s.eventsSeen[e.id]); });
+    if (!pool.length) return null;
+    var total = pool.reduce(function (a, e) { return a + (e.weight || 1); }, 0);
+    var roll = rng() * total;
+    for (var i = 0; i < pool.length; i++) {
+      roll -= (pool[i].weight || 1);
+      if (roll < 0) return pool[i];
+    }
+    return pool[pool.length - 1];
+  }
+  function explore(s, zoneId, now, rng) {
     var z = zoneById(zoneId);
     if (!z || !zoneAvailable(s, zoneId, now).ok) return false;
-    pay(s, z.cost);
-    s.explored[zoneId] = (s.explored[zoneId] || 0) + 1;
+    var roll = (typeof rng === 'function') ? rng : function () { return nextRandom(s); };
+    pay(s, zoneCost(s, z));
+    var doneBefore = s.explored[zoneId] || 0;
+    s.explored[zoneId] = doneBefore + 1;
     if (z.cooldownSec > 0) {
       if (!s.exploreCooldownUntil) s.exploreCooldownUntil = {};
       s.exploreCooldownUntil[zoneId] = ((typeof now === 'number') ? now : Date.now()) + z.cooldownSec * 1000;
     }
-    for (var k in z.reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + z.reward[k]);
+    var scale = z.diminishing ? 1 / (1 + doneBefore * z.diminishing) : 1;
+    gain(s, z.reward, scale);
+    var ev = rollEvent(s, z, roll);
+    s.lastEvent = null;
+    if (ev) {
+      if (ev.once) s.eventsSeen[ev.id] = true;
+      if (ev.reward) gain(s, ev.reward, ev.once ? 1 : scale);
+      if (ev.loss) for (var k in ev.loss) s.resources[k] = Math.max(0, s.resources[k] - ev.loss[k]);
+      if (ev.effect === 'fault') applyFault(s, roll);
+      if (ev.effect === 'crew') s.crew = (s.crew || 1) + 1;
+      if (ev.effect === 'storm' && s.crises) {
+        s.crises.stormUntil = Math.max(s.crises.stormUntil, s.playTimeSec + (CRISIS.stormDurationSec || 180));
+        logCrisis(s, '探索触发尘暴');
+      }
+      s.lastEvent = { zone: zoneId, eventId: ev.id, type: ev.type, text: ev.text, at: Math.floor(s.playTimeSec) };
+    }
     return true;
   }
+  /* ---- Quests ---- */
   function checkCondition(s, cond) {
     if (!cond) return false;
     var v;
@@ -161,6 +331,9 @@
     else if (cond.type === 'building') v = s.buildings[cond.building] || 0;
     else if (cond.type === 'explored') v = s.explored[cond.zone] || 0;
     else if (cond.type === 'clicks') v = s.clicks || 0;
+    else if (cond.type === 'tech') return !!s.tech[cond.tech];
+    else if (cond.type === 'techCount') v = Object.keys(s.tech).length;
+    else if (cond.type === 'ark') return !!s.ark[cond.stage];
     else return false;
     return v >= (cond.gte || 0);
   }
@@ -169,21 +342,96 @@
   }
   function claimQuests(s) {
     var claimed = [], progressed = true;
-    while (progressed) { // chain: completing q1 may unlock q2 in same pass
+    while (progressed) {
       progressed = false;
       QUESTS.forEach(function (q) {
         if (!s.questsDone[q.id] && questAvailable(s, q) && checkCondition(s, q.condition)) {
           s.questsDone[q.id] = true;
-          for (var k in q.reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + q.reward[k]);
+          gain(s, q.reward);
           claimed.push(q.id); progressed = true;
         }
       });
     }
     return claimed;
   }
+  function currentStage(s) {
+    var stage = 1;
+    QUESTS.forEach(function (q) { if (s.questsDone[q.id]) stage = Math.max(stage, q.stage || 1); });
+    return stage;
+  }
+  /* ---- Tech tree ---- */
+  function techById(id) { return TECHS.filter(function (x) { return x.id === id; })[0] || null; }
+  function researchAvailable(s, id) {
+    var t = techById(id);
+    if (!t) return { ok: false, reason: 'unknown-tech' };
+    if (s.tech[id]) return { ok: false, reason: 'researched' };
+    var missing = missingRequires(s, t.requires);
+    if (missing.length) return { ok: false, reason: 'locked', missing: missing };
+    if (!canAfford(s, t.cost)) return { ok: false, reason: 'unaffordable' };
+    return { ok: true, reason: null };
+  }
+  function research(s, id) {
+    if (!researchAvailable(s, id).ok) return false;
+    pay(s, techById(id).cost);
+    s.tech[id] = true;
+    return true;
+  }
+  /* ---- Ark repair stages + launch ---- */
+  function arkById(id) { return ARK_STAGES.filter(function (x) { return x.id === id; })[0] || null; }
+  function arkAvailable(s, id) {
+    var a = arkById(id);
+    if (!a) return { ok: false, reason: 'unknown-stage' };
+    if (s.ark[id]) return { ok: false, reason: 'repaired' };
+    var missing = missingRequires(s, a.requires);
+    if (missing.length) return { ok: false, reason: 'locked', missing: missing };
+    if (!canAfford(s, a.cost)) return { ok: false, reason: 'unaffordable' };
+    return { ok: true, reason: null };
+  }
+  function repairArk(s, id) {
+    if (!arkAvailable(s, id).ok) return false;
+    pay(s, arkById(id).cost);
+    s.ark[id] = true;
+    return true;
+  }
+  function launchArk(s) {
+    var all = ARK_STAGES.every(function (a) { return !!s.ark[a.id]; });
+    if (!all || (s.buildings.engine || 0) < 1) return false;
+    s.won = true;
+    return true;
+  }
+  /* ---- Crises: derived status with warning / impact / recovery ---- */
+  function crisisStatus(s) {
+    var out = [];
+    var r = rates(s);
+    var fx = techEffects(s);
+    var foodNet = r.food - (CRISIS.foodPerCrewPerSec || 0) * (s.crew || 1) * fx.foodUse;
+    if (s.resources.food <= 0)
+      out.push({ id: 'food-shortage', level: 'active', text: '食物短缺：手动搜刮收益减半',
+        recovery: '建造/修复水培农场，或探索获取食物' });
+    else if (s.resources.food < (CRISIS.foodWarnBelow || 50) && foodNet < 0)
+      out.push({ id: 'food-low', level: 'warning', text: '食物预警：储备持续下降',
+        recovery: '提前建造水培农场' });
+    var e = energyInfo(s);
+    if (e.net < 0 && e.stored <= 0)
+      out.push({ id: 'energy-outage', level: 'active', text: '能源不足：设施停产',
+        recovery: '建造太阳能阵列/储能电池组，或修复故障设施' });
+    else if (e.net < 0)
+      out.push({ id: 'energy-deficit', level: 'warning', text: '能源预警：正在消耗储能',
+        recovery: '增加发电或储能' });
+    if (stormActive(s))
+      out.push({ id: 'dust-storm', level: 'active', text: '尘暴中：太阳能出力下降',
+        recovery: '等待尘暴结束，储能可维持生产' });
+    else if (s.crises && s.crises.nextStormAt - s.playTimeSec <= (CRISIS.stormWarnSec || 120) &&
+             s.crises.nextStormAt > s.playTimeSec)
+      out.push({ id: 'dust-storm-warning', level: 'warning', text: '尘暴预警：即将来袭',
+        recovery: '确保储能充足' });
+    var faultTotal = Object.keys(s.faults || {}).reduce(function (a, k) { return a + (s.faults[k] || 0); }, 0);
+    if (faultTotal > 0)
+      out.push({ id: 'facility-fault', level: 'active', text: '设施故障 ×' + faultTotal + '：停机待修',
+        recovery: '在建造页花废料维修' });
+    return out;
+  }
   function serialize(s) { return JSON.stringify(s); }
-  /* Parse + migrate + apply capped offline progress.
-     Returns {ok, state, migratedFrom, error}; never throws. */
   function parseSave(json, now) {
     if (typeof json !== 'string' || !json) return { ok: false, state: null, error: 'empty' };
     var raw;
@@ -197,8 +445,6 @@
     if (dt > 0) s.lastTick = t;
     return { ok: true, state: s, migratedFrom: (from !== SAVE_VERSION ? from : null), error: null };
   }
-  /* Corrupt-save recovery: primary -> backup -> fresh state.
-     Returns {state, source: 'primary'|'backup'|'new', error, migratedFrom}. */
   function recoverSave(primaryJson, backupJson, now) {
     var p = parseSave(primaryJson, now);
     if (p.ok) return { state: p.state, source: 'primary', error: null, migratedFrom: p.migratedFrom };
@@ -210,11 +456,19 @@
     var r = parseSave(json, now);
     return r.ok ? r.state : null;
   }
-  return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
-    newState: newState, energyBalance: energyBalance, energyInfo: energyInfo,
+  return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES,
+    QUESTS: QUESTS, TECHS: TECHS, ARK_STAGES: ARK_STAGES,
+    newState: newState, nextRandom: nextRandom, techEffects: techEffects,
+    effectiveCount: effectiveCount, stormActive: stormActive,
+    energyBalance: energyBalance, energyInfo: energyInfo,
     buildingEnergyText: buildingEnergyText, rates: rates, tick: tick,
-    canAfford: canAfford, build: build, explore: explore, zoneAvailable: zoneAvailable,
+    canAfford: canAfford, buildingCost: buildingCost, buildAvailable: buildAvailable,
+    build: build, scavenge: scavenge, repairFault: repairFault,
+    explore: explore, zoneAvailable: zoneAvailable, zoneCost: zoneCost, rollEvent: rollEvent,
     claimQuests: claimQuests, questAvailable: questAvailable, checkCondition: checkCondition,
+    currentStage: currentStage, researchAvailable: researchAvailable, research: research,
+    arkAvailable: arkAvailable, repairArk: repairArk, launchArk: launchArk,
+    crisisStatus: crisisStatus, missingRequires: missingRequires,
     serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,
     parseSave: parseSave, recoverSave: recoverSave, MIN_SUPPORTED_SAVE: MIN_SUPPORTED_SAVE };
 });
