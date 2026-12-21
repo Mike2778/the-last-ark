@@ -1,5 +1,30 @@
 # 版本记录
 
+## Demo 1.3 PR #7 复审修复 — 2026-12-21（demo-1.3，未合并）
+- 补齐故障维修 UI：故障设施选择器 + 维修按钮（选项/成本来自
+  服务器状态与 catalog，无故障/非 playing 禁用，服务器扣费结算）
+- 服务器测试补齐：方舟阶段成功/双人同修只扣一次、紧急采收
+  扣储能/冷却/不足拒绝、故障维修成功/无故障/废料不足/重复
+  actionId/双人同修只结算一次（coop-1.3 9→19 项）
+- 真实浏览器双窗口（Chrome 159 双进程 390×844 模拟，非真机）
+  15/15：研究/探索/建造/方舟/故障维修双窗口同步、断线暂停
+  重连恢复；脚本 scripts/coop-1.3-browser-check.js，截图本地
+- 干净环境 npm ci + npm test 退出码 0，17 文件 186 项全绿；
+  报告 docs/demo-1.3-review-fix-report.md（含完整日志）
+- 真机/公网 HTTPS/WSS 未测试；storyChoice 仍 stub
+
+## Demo 1.3 第一阶段 — 2026-12-21（demo-1.3，待复审）
+- PR #5/#6 已按序合并入 demo-1.0.1（8a826a8 / 8fb68c9）；
+  合并后干净环境 npm ci + npm test 16 文件 167 项全绿，
+  冻结 build md5 未变
+- 合作生存接通：research / explore / crisisAction（含维修故障）/
+  repairArk 走服务器权威 + (playerId, actionId) 幂等通道；
+  storyChoice 仍 stub（待双人确认规则）
+- 客户端合作面板：建造/科技/探索/方舟/危机按钮 + 危机状态；
+  服务器下发只读 catalog
+- 新增 tests/coop-1.3.test.js 9 项；部署与真双手机验收准备
+  docs/demo-1.3-deployment-and-real-device.md（真机/公网未测）
+
 ## Demo 1.2 第二次复审修复 — 2026-12-21（demo-1.2，未合并）
 - 修复 coop/coop.js 客户端 WebSocket 竞态：局部 socket + 回调
   有效性校验，旧 socket 延迟 open/message/close 不再发送旧请求、

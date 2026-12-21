@@ -4,7 +4,7 @@
 <title>最后的方舟 · 双人合作</title>
 <link rel="stylesheet" href="coop.css"></head>
 <body>
-<header><h1>🚀 最后的方舟</h1><p>双人合作 · Demo 1.2 俯视角基地</p></header>
+<header><h1>🚀 最后的方舟</h1><p>双人合作 · Demo 1.3 双人合作生存</p></header>
 
 <section id="lobby">
   <label>昵称 <input id="nickname" maxlength="16" placeholder="幸存者"></label>
@@ -35,6 +35,21 @@
     <p id="resources"></p>
     <button id="scavenge">⛏️ 搜刮废料（共享）</button>
     <button id="buildSolar">☀️ 建太阳能板（共享）</button>
+    <div id="survival">
+      <p id="crises"></p>
+      <label>建造 <select id="buildSel"></select></label>
+      <button id="buildBtn">🔨 合作建造</button>
+      <label>科技 <select id="techSel"></select></label>
+      <button id="researchBtn">🔬 合作研究</button>
+      <label>探索 <select id="zoneSel"></select></label>
+      <button id="exploreBtn">🧭 合作探索</button>
+      <label>方舟 <select id="arkSel"></select></label>
+      <button id="arkBtn">🚀 修复方舟阶段</button>
+      <button id="loadShedBtn">🔌 限电模式开关</button>
+      <button id="harvestBtn">🌾 紧急采收</button>
+      <label>故障设施 <select id="faultSel"></select></label>
+      <button id="repairFaultBtn" disabled>🛠️ 维修故障设施</button>
+    </div>
     <p id="worldMsg" role="status"></p>
   </div>
   <button id="leave">离开</button>

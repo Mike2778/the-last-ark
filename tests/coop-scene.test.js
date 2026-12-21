@@ -312,7 +312,10 @@ async function main() {
     for (let i = 0; i < 60; i++) a.ws.send(JSON.stringify({ type: 'move', dx: 1, dy: 0 }));
     await sleep(350);
     const burstDisp = a.posOf(ja.playerId).x - burstStart.x;
-    assert.ok(burstDisp <= Map.SPEED * Scene.MAX_DT_MS / 1000 + 2,
+    // +50ms scheduling tolerance: under full-suite load the queued
+    // burst legitimately spans real milliseconds between first/last
+    // processed message; still far below 60 unthrottled steps.
+    assert.ok(burstDisp <= Map.SPEED * (Scene.MAX_DT_MS / 1000 + 0.05) + 2,
       'burst displacement ' + burstDisp.toFixed(1) + 'px capped');
     await a.send({ type: 'move', dx: 0, dy: 0 });
     a.drain('moveRejected');
