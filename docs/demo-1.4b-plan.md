@@ -1,7 +1,8 @@
 # Demo 1.4-B 实施方案：双人合作敌人与战斗系统
 
 > 状态：**实施方案，已按 GPT 六项定版（§11）、第二轮复审五项
-> （§12）及第三轮复审三项（§13）修订，等待 GPT 第四轮复核。本文件提交时未写
+> （§12）、第三轮复审三项（§13）及第四轮复审四项（§14）修订，
+> 等待 GPT 第五轮复核。本文件提交时未写
 > 任何 1.4-B 代码，未合并，未进入 1.4-C/D/E；正式结论通过前
 > 不得编码。**
 > 分支：`demo-1.4-b`（基线 `demo-1.0.1` @ `8d988f7a9090396a9ebf38f4664f830367e8ea05`，
@@ -41,7 +42,7 @@
 | `server/world-map.js`（180 行） | 唯一地图定义（UMD 双端同字节）：48×36、设施/树木碰撞体 `COLLIDERS`、`collides/moveWithCollision`（圆形 vs 矩形）、出生点、2 检查点、4 资源点、5 占位区 | 扩展：敌人刷新表 `ENEMY_SPAWNS`、视线判定纯函数 `hasLineOfSight`（线段 vs 碰撞矩形）；仍为唯一定义，禁止客户端另抄 |
 | `server/rooms.js`（361 行） | 房间/身份/token/重连、串行队列 `enqueue`、`(playerId,actionId)` 幂等（`ACTION_ID_KEEP=500`）、`worldFullMessage/worldDeltaMessage`（seq/baseSeq、安静 tick 不发）、`worldTickAll` 10Hz 仅 playing+双在线推进、关键事件即时持久化 + 15s 快照、tick 不逐 tick 写盘 | 扩展：开火/切目标/切武器意图处理（走串行队列）、shotSeq 去重记录、敌人死亡/掉落关键事件持久化；不改既有动作与幂等语义 |
 | `server/server.js`（359 行） | HTTP 静态路由（含 `/world-map.js`、`/world-render.js` 同文件下发）、WebSocket 消息分发、移动/互动/动作/世界增量广播、限速与 Origin 校验 | 扩展：新增 `fire/switchTarget/switchWeapon` 消息分发与战斗频率预算、`/world-balance.js` 静态路由（见 §3）；广播仍只走既有 world 增量通道 |
-| `server/scene.js` | 服务器权威移动（方向意图、速度预算、碰撞、坐标直报拒绝）、设施互动距离校验 | **修改（第三轮第 1 项）**：`Scene.applyMove` 与设施互动在服务器端校验玩家 `dead` 状态并拒绝死亡玩家意图（§6.1）；敌人移动复用 `Map.moveWithCollision`（带敌人半径参数，需给 `collides` 的半径参数补测试） |
+| `server/scene.js` | 服务器权威移动（方向意图、速度预算、碰撞、坐标直报拒绝）、设施互动距离校验；`Scene.applyMove(room, player, msg, now)` 的 `player` 是 `room.players[]` 房间玩家对象，**不含**世界死亡字段 | **修改（第三轮第 1 项 + 第四轮 P0-1/P0-4）**：`Scene.applyMove`/`applyInteract` 必须从 `room.world.players[player.id]` 读取权威 `dead`（找不到世界玩家状态时安全拒绝），并检查独立标记 `room.safePaused`（§6.1、§6.3）；敌人移动复用 `Map.moveWithCollision`（带敌人半径参数，需给 `collides` 的半径参数补测试） |
 | `coop/coop.js`（262 行） | 连接管理防竞态、world 全量缓存 + seq/baseSeq 增量合并（重复/过期增量先行忽略、丢序只请求一次 resync，PR #9 P1/P2 已修复） | 扩展：发送开火等意图、维护本地 `shotSeq`、显示服务器广播的锁定目标；增量合并逻辑不改 |
 | `coop/scene.js`（416 行） | Canvas 渲染、双人精灵、摇杆/键盘、独立摄像机、设施互动按钮 | 扩展：接入战斗按钮与敌人渲染调用；移动/摄像机逻辑不改 |
 | `coop/world-render.js`（124 行） | 独立摄像机、队友方向箭头、森林/POI 渲染（UMD，纯数学可测） | 扩展：敌人/弹丸/掉落/锁定框/血条绘制函数 |
@@ -110,8 +111,9 @@
 | `server/world-map.js` | `ENEMY_SPAWNS` 刷新表、占位区改名、`hasLineOfSight(x1,y1,x2,y2)` 纯函数 |
 | `server/rooms.js` | `fire/switchTarget/switchWeapon` 意图处理（串行队列内结算）、shotSeq 记录随房间序列化、死亡/掉落关键事件持久化触发 |
 | `server/server.js` | 新消息分发、战斗频率预算、`/world-balance.js` 与 `/combat-input.js` 静态路由；**10Hz `worldTimer` 改为只向每房间 enqueue tick 任务**（第三轮第 2 项，§7） |
-| `server/scene.js` | `Scene.applyMove`/设施互动服务器端拒绝死亡玩家移动/互动意图（第三轮第 1 项，§6.1）；移动位置更新与 tick 位置快照协调（§7） |
-| `server/store.js` | 事件日志追加/读取接口（§6.3；SQLite 新表 + JSON 回退同语义） |
+| `server/scene.js` | `Scene.applyMove`/`applyInteract` 从 `room.world.players[player.id]` 读取权威 `dead` 并服务器端拒绝死亡玩家移动/互动意图（找不到世界玩家状态安全拒绝，第四轮 P0-1，§6.1）；同时检查 `room.safePaused`（P0-4，§6.3）；移动位置更新与 tick 位置快照协调（§7） |
+| `server/rooms.js`（安全暂停） | 新增独立权威标记 `room.safePaused`（非 `room.status` 新状态，P0-4）：序列化/重启恢复、入口统一拒绝、人工恢复解除（§6.3） |
+| `server/store.js` | 事件日志追加/读取接口（§6.3；SQLite `room_events` 含 `checksum` 字段 + JSON 回退同语义，第四轮 P0-2/P0-3） |
 | `coop/coop.js` | 发送战斗意图、本地 shotSeq 维护与重试复用、锁定目标显示数据 |
 | `coop/scene.js` | 渲染循环接入敌人绘制与战斗按钮、键盘开火/切目标 |
 | `coop/world-render.js` | 敌人（三型可辨识轮廓+朝向）、弹丸、掉落、锁定框、敌人血条、伤害飘字（事件驱动）绘制 |
@@ -173,6 +175,41 @@ world = {
 }
 ```
 
+**死亡状态权威数据源（第四轮 P0-1）**：`dead/deadTick` 只存在于
+`room.world.players[playerId]`。`room.players[]` 是房间/连接层对象
+（位置、在线、token 关联等），**不得**在其上另存一份 `dead` 副本，
+也不得用 `player.dead` 判断。所有入口统一经一个服务器辅助判定
+（如 `worldPlayer(room, playerId)`）读取
+`room.world.players[player.id]`：`Scene.applyMove`、
+`Scene.applyInteract`、`fire`、`switchTarget`、`switchWeapon`
+同源；找不到对应世界玩家状态（世界未初始化、玩家未入世界、
+id 不匹配）时**安全拒绝**该意图并回明确原因，绝不默认存活。
+死亡检查是校验链第一步（与 §6.3 安全暂停检查同为入口前置检查），
+必须发生在任何 `pos`、移动时间/速度预算、弹药、`shotSeq`、
+锁定目标、武器等状态修改之前；拒绝不产生任何副作用。
+
+**安全暂停运行时状态（第四轮 P0-4，唯一权威实现）**：
+`safe-paused` **不是** `room.status` 的新取值，而是独立标记
+`room.safePaused`，二选一已定版，编码阶段不得另选：
+
+```js
+room.status    // 既有：'lobby' | 'playing' | 'paused' | 'closed'，不变
+room.safePaused // null | {
+  reason: 'log-corrupt',
+  detectedAt,          // 服务器时间戳
+  corruptEventSeq,     // 损坏位置（未知为 null）
+  failureType,         // 'crc' | 'parse' | 'seq-gap' | 'checksum' | ...
+  snapshotBoundary,    // 检测时 lastAppliedEventSeq
+}
+```
+
+普通 `paused` 表示断线/未双在线的正常冻结，双人重连 ready 后可
+自动恢复 `playing`；`room.safePaused` 非 null 表示日志损坏的
+安全冻结，与 `status` 正交、优先级更高：无论 `status` 为何，
+世界 tick 与一切世界变更都拒绝/冻结（细则 §6.3）。重连、重新
+ready 进入 `playing`、普通快照保存都**不得**清除 `safePaused`；
+只有 §6.3 人工恢复校验通过后才置回 `null` 并广播全量 resync。
+
 ### 4.2 数值表（`world-balance.js`，初值待试玩校准）
 
 | 敌人 | HP | 速度 | 索敌半径 | 攻击 | 备注 |
@@ -224,6 +261,12 @@ world = {
   校验恢复（实体字段非法则丢弃该实体，不整世界重置）。
   测试须覆盖：1.4-A 旧存档升级默认值、新存档全字段往返
   不丢失、单字段损坏只回退该字段（§9）。
+- **`room.safePaused` 持久化（第四轮 P0-4）**：随房间序列化
+  （房间层字段，不进 `worldSaveVersion`、不改变世界存档版本）；
+  服务器重启加载房间时先恢复 `safePaused` 并完成日志校验，
+  校验未通过/标记存在时保持安全暂停，**不得**因重启、玩家
+  重连或重新 ready 自动解除。旧存档无此字段补 `null`；字段
+  结构非法时按安全暂停处理（宁可暂停，不可带病接受 fire）。
 
 ## 5. 敌人 AI 设计（服务器 tick 内，10Hz）
 
@@ -297,17 +340,25 @@ return ──回到出生点附近──▶ idle（回血至满，防拉脱刷�
 - **命中模型**：即时命中（hitscan），不做玩家弹丸实体；
   表现层曳光由客户端按广播的命中事件绘制。敌方弹丸为实体
   （§5），双端只渲染广播位置插值。
-- **死亡状态服务器强制（第三轮第 1 项）**：玩家结构含明确
-  `dead`（布尔）与 `deadTick`（进入 dead 的 tick，存活 null），
-  随增量广播、快照与重连全量恢复。服务器在三处入口统一校验
-  `dead`：①移动——`server/scene.js` 的 `Scene.applyMove`
-  收到死亡玩家移动意图直接拒绝（不更新 `pos`、不消耗速度
-  预算、回拒绝原因），伪造/绕过客户端的移动消息同样拒绝；
-  ②开火——`fire` 校验链最前查 `dead`，死亡拒绝且不消耗
-  `shotSeq`；③互动——设施互动与 `switchTarget/switchWeapon`
-  同样拒绝。**不允许只在客户端禁用摇杆/按钮实现死亡限制**，
-  客户端禁用仅作表现，服务器判定为准。重连恢复 `dead/deadTick`
-  后仍拒绝移动/开火/互动；敌人索敌与自动瞄准候选均排除死者。
+- **死亡状态服务器强制（第三轮第 1 项 + 第四轮 P0-1）**：
+  玩家结构含明确 `dead`（布尔）与 `deadTick`（进入 dead 的
+  tick，存活 null），随增量广播、快照与重连全量恢复。
+  **权威数据源唯一**：`room.world.players[player.id].dead`；
+  `Scene.applyMove(room, player, msg, now)` 的 `player` 是
+  `room.players[]` 对象、本身没有 `dead` 字段，禁止写
+  `if (player.dead)`。入口统一校验顺序：先查 `room.safePaused`
+  （§6.3），再以 `player.id` 查 `room.world.players[player.id]`，
+  **找不到世界玩家状态即安全拒绝**（不默认存活），其 `dead`
+  为 true 即拒绝；全部检查在任何状态修改之前完成：
+  ①移动——`Scene.applyMove` 拒绝死亡/无世界状态玩家移动意图
+  （不更新 `pos`、不消耗移动时间/速度预算、回拒绝原因），
+  伪造/绕过客户端的移动消息同样拒绝；②开火——`fire` 校验链
+  最前同源查 `dead`，拒绝且不扣弹、不消耗 `shotSeq`；
+  ③互动——`Scene.applyInteract`、设施互动与
+  `switchTarget/switchWeapon` 同源同查，拒绝且不改锁定/武器。
+  **不允许只在客户端禁用摇杆/按钮实现死亡限制**，客户端禁用
+  仅作表现，服务器判定为准。重连恢复 `dead/deadTick` 后仍
+  拒绝移动/开火/互动/切换；敌人索敌与自动瞄准候选均排除死者。
 - **玩家受伤与死亡（GPT 定版）**：敌人近身结算与弹丸命中直接扣
   `world.players[].hp` 并广播事件（来源敌人 id、伤害）。
   HP 降至 0 进入 `dead` 状态（不锁 HP=1）：死亡后不能移动、
@@ -349,12 +400,43 @@ return ──回到出生点附近──▶ idle（回血至满，防拉脱刷�
 按 §4.2/§4.3 定版落地最小事件日志，不重构整房间存档：
 
 - `store.js` 新增接口 `appendEvent(roomCode, event)` /
-  `loadEvents(roomCode, afterEventSeq)` / `truncateEvents(roomCode, uptoEventSeq)`：
-  SQLite 建 `room_events(code, event_seq, payload)` 表，
-  `(code, event_seq)` 唯一约束、射击事件另以
-  `(code, player_id, shot_seq)` 唯一约束防重复追加，追加在
-  事务内完成；JSON 回退见下条，唯一性/顺序/恢复语义与
-  SQLite 一致（同接口、同测试套件双后端各跑一遍）。
+  `loadEvents(roomCode, afterEventSeq)` / `truncateEvents(roomCode, uptoEventSeq)`。
+  **SQLite 最终表结构（第四轮 P0-3）**：
+
+  ```sql
+  CREATE TABLE room_events (
+    code       TEXT    NOT NULL,
+    event_seq  INTEGER NOT NULL,
+    player_id  TEXT,              -- 射击事件填，余者 NULL
+    shot_seq   INTEGER,           -- 射击事件填，余者 NULL
+    payload    TEXT    NOT NULL,  -- 规范化 JSON 字符串（原样保存）
+    checksum   TEXT    NOT NULL,  -- SHA-256 十六进制，见下
+    PRIMARY KEY (code, event_seq),
+    UNIQUE (code, player_id, shot_seq)
+  );
+  ```
+
+  `checksum` 覆盖 `code`、`event_seq`、`player_id`、`shot_seq`、
+  `payload` 全部字段：对
+  `JSON.stringify([code, event_seq, player_id, shot_seq, payload])`
+  的 UTF-8 字节取 SHA-256（数组编码避免字段拼接歧义；
+  `payload` 本身为规范化 JSON 字符串，校验时按存储原样参与，
+  不重新序列化解析结果）。写入流程：组装事件 → 规范化 payload
+  → 计算 checksum → 同一事务内 INSERT（唯一约束冲突按重复追加
+  处理：查已有行并校验其 checksum 与内容一致后返回已有，
+  不重复写）→ 事务提交成功才算落日志。读取/恢复流程：逐行
+  重算 checksum 并与存储值比对，再解析 payload；任一行
+  checksum 不匹配、payload 解析失败或字段类型非法，即判定
+  日志损坏进入安全暂停（下条），**不得静默跳过**。序号连续性
+  与快照边界：设快照边界 `B = lastAppliedEventSeq`，保留行
+  的 `event_seq` 必须严格逐一递增（无重复、无跳变）；仅
+  `event_seq > B` 的行参与重放，`<= B` 的保留行只校验不
+  重放；若存在 `> B` 的行则必须包含 `B+1`（缺失即序号缺口、
+  安全暂停）。合法归档只删 `<= B` 的行（见截断规则），故
+  保留行从 `B+1` 起始是正常归档结果、**不误判为序号缺失**；
+  保留行起始 `<= B`（尚未归档）同样正常。JSON 回退见下条，
+  唯一性/顺序/恢复语义与 SQLite 一致（同接口、同测试套件
+  双后端各跑一遍）。
 - **射击结算原子性（第二轮复审第 2 项）**：一发射击的全部
   副作用——扣弹、伤害、敌人 hurt/dead、掉落生成、
   `lastShotSeq` 推进与 `shotRecords` 摘要——合并为**一个
@@ -375,14 +457,21 @@ return ──回到出生点附近──▶ idle（回血至满，防拉脱刷�
   `crc` 为对 `eventSeq+type+payload` 规范化 JSON 的校验和
   （CRC32 或 SHA-256 截断，实施时定版并写入测试向量）。
   追加后 `fsync` 文件（新文件另 fsync 目录）才算提交。
-  恢复时逐行解析并校验 crc 与 `eventSeq` 单调递增：
-  末尾残缺行（无换行结尾、JSON 解析失败或 crc 不符且其后
-  无完整行）视为崩溃时未提交的尾记录，**截断丢弃**并以
-  最后一个完整事件为界（该射击从未确认，客户端同序号重试）；
-  中间行损坏/crc 不符/`eventSeq` 跳变则判定日志损坏：
-  停止重放并进入**安全暂停**（见下条），不静默跳过中间事件
-  继续。SQLite 日志同理：行校验和/唯一约束/`event_seq`
-  连续性校验发现中间损坏（非尾部未提交事务）同样安全暂停。重复追加：
+  写入协议为「整行 + 换行」一次追加、fsync 成功后才确认，
+  故恢复判定**只以换行结尾区分未提交与已提交（第四轮
+  P0-2）**：文件末尾无换行结尾的残缺尾段（无论其内容能否
+  解析、crc 是否相符）视为写入中断、从未确认，**截断丢弃**
+  到最后一条完整记录（该射击从未确认，客户端同序号重试）；
+  文件以换行正常结尾时无尾段。**任何有换行结尾的记录**，
+  若 JSON 解析失败、crc 不匹配、字段非法或 `eventSeq`
+  不连续，无论它位于文件中间还是最后一行，一律判定日志
+  损坏：停止重放并进入**安全暂停**（见下条），不截断、
+  不静默跳过。禁止仅凭「位于末尾/其后无完整行」推断一条
+  有换行结尾的记录从未提交——它可能已 fsync 并确认、事后
+  才损坏，截断会使已确认射击重启后消失。SQLite 日志同理：
+  checksum 不匹配/payload 损坏/`event_seq` 缺口（按上条边界
+  规则）一律安全暂停，未提交事务由 SQLite 自身回滚、不产生
+  半行。重复追加：
   追加前查 `(playerId,shotSeq)`/`eventSeq` 已存在则返回
   已有记录不重复写（与 SQLite 唯一约束同语义，靠内存索引
   + 恢复时重建索引保证）。组提交失败（写盘/fsync 报错）：
@@ -390,20 +479,32 @@ return ──回到出生点附近──▶ idle（回血至满，防拉脱刷�
   客户端同序号重试。截断/归档同 SQLite：仅删已被可靠
   快照覆盖（`eventSeq <= lastAppliedEventSeq`）的行，
   以重写临时文件 + 原子 rename 实现。
-- **日志损坏安全暂停（第三轮第 3 项）**：SQLite/JSON 日志
-  发生中间损坏时，房间进入 `safe-paused` 安全暂停状态：
-  世界 tick 冻结、不接受 `fire`（及一切会推进
-  `lastShotSeq`/生成掉落的变更意图，明确回拒绝原因
-  `log-corrupt-safe-pause`）、不广播增量确认；**射击幂等
-  记录不完整时绝不继续接受 fire**，防止重复扣弹/伤害/掉落。
-  保留损坏文件原样（JSON 另存 `.corrupt-<时间戳>` 副本、
-  SQLite 保留原库文件）与诊断信息（损坏位置 `eventSeq`、
-  校验失败类型、快照边界 `lastAppliedEventSeq`、房间码、
-  时间）写入房间 `notice`/服务器日志，供人工排查，不自动
-  删除、不自动截断损坏段。恢复流程：人工确认损坏原因后，
-  以最高完整快照 + 损坏点之前完整事件重放恢复，或从备份
-  日志补齐；恢复后校验 `lastShotSeq/shotRecords` 与世界
-  状态一致（已确认射击不消失、不重复结算）才解除安全暂停，
+- **日志损坏安全暂停（第三轮第 3 项 + 第四轮 P0-4）**：
+  SQLite/JSON 日志损坏（判定见上两条）时，置独立标记
+  `room.safePaused`（结构与定版见 §4.1，**不是** `room.status`
+  新状态）。安全暂停期间的统一规则：10Hz `worldTimer` 仍可
+  enqueue tick，但 tick 任务在房间队列内首先检查
+  `safePaused` 并直接冻结返回（不推进世界、不广播 delta）；
+  移动、互动、`fire`、`switchTarget`、`switchWeapon` 及一切
+  改变世界状态的意图（推进 `lastShotSeq`、生成掉落、发现/
+  检查点结算等）在任何状态修改前被拒绝并回原因
+  `log-corrupt-safe-pause`（移动入口 `Scene.applyMove` 同样
+  先查该标记，杜绝「tick 冻结但位置仍变」）；只读请求
+  （加入/重连全量快照、状态查询）可正常返回并附带安全暂停
+  提示。**射击幂等记录不完整时绝不继续接受 fire**，防止
+  重复扣弹/伤害/掉落。与普通 `paused` 的区分：`paused` 是
+  断线正常冻结、双人重连 ready 自动恢复；`safePaused` 是
+  数据安全冻结，**重连、重新进入 `playing`、普通快照保存、
+  服务器重启都不得自动解除**（标记随房间序列化持久化，
+  重启恢复后仍暂停，§4.3）。保留损坏文件原样（JSON 另存
+  `.corrupt-<时间戳>` 副本、SQLite 保留原库文件）与诊断信息
+  （`room.safePaused` 内损坏位置/失败类型/快照边界/时间，
+  另写房间 `notice`/服务器日志），不自动删除、不自动截断
+  损坏段。人工恢复流程：确认损坏原因后，以最高完整快照 +
+  损坏点之前完整事件重放恢复，或从备份日志补齐；恢复操作
+  本身经房间串行队列执行，校验日志完整性、
+  `lastShotSeq/shotRecords` 与世界状态一致（已确认射击不
+  消失、不重复结算）后，才将 `room.safePaused` 置 `null`
   并广播全量快照让双端 resync；无法确认一致性时保持暂停
   并提示玩家联系处理/重置房间，不带病运行。
 - **先落日志、后确认**：每发成功射击先分配 `eventSeq`
@@ -466,7 +567,11 @@ AI/移动/弹丸）、玩家开火结算、敌人攻击结算、玩家/敌人
   与开火回执**；提交完成前不执行下一变更。快照深拷贝
   亦在队列内取（与 `lastAppliedEventSeq` 同一时点）。
 - **移动位置协调**：移动消息更新 `room.players[].pos`
-  仍走 scene 层既有校验（含死亡拒绝，§6.1），但位置
+  仍走 scene 层既有校验（先查 `room.safePaused`、再从
+  `room.world.players[player.id]` 查权威 `dead`，§6.1/§6.3；
+  检查与 `pos` 写入在同一同步代码段内完成、中间不 `await`，
+  死亡/安全暂停状态只在房间队列任务内变更，故不存在检查后
+  状态被并发改写的窗口），但位置
   写入与 tick 读取以「位置快照」协调：tick 任务开始时
   在队列内深拷贝双方 `pos` 为本 tick 位置快照，AI/索敌/
   命中全程只读该快照；tick 执行期间到达的移动消息只
@@ -535,9 +640,18 @@ AI/移动/弹丸）、玩家开火结算、敌人攻击结算、玩家/敌人
   结算事件，模拟提交失败整批回滚且未确认、同序号重试只
   结算一次；崩溃点注入（提交前/提交后确认前）恢复一致。
 - JSON 日志（与 SQLite 同套件双后端）：行格式/crc 校验、
-  残缺尾记录截断丢弃、中间损坏停重放+快照恢复+notice、
-  重复追加返回已有不重复写、组提交 fsync 失败回滚截断、
-  截断不删未被快照覆盖事件。
+  无换行残缺尾段截断丢弃、**有换行结尾的末行 JSON 损坏或
+  crc 不匹配必须 safe-paused 不得截断**（含已确认的最后
+  一条射击事件事后 CRC 损坏、重启进入安全暂停且不丢失
+  该已确认射击的专项用例，第四轮 P0-2）、中间损坏停重放
+  +快照恢复+notice、重复追加返回已有不重复写、组提交
+  fsync 失败回滚截断、截断不删未被快照覆盖事件。
+- SQLite 日志完整性（第四轮 P0-3）：`room_events` 表结构与
+  `checksum` 覆盖 `code/event_seq/player_id/shot_seq/payload`、
+  写入/读取校验、篡改 payload/checksum/event_seq 的损坏注入
+  均进入安全暂停、快照边界后序号缺口（缺 `B+1`）判定损坏、
+  合法归档（保留行自 `B+1` 起）不误判缺失、未归档保留行
+  （`<=B`）只校验不重放；不得只测 JSON 后端。
 - loadWorld 迁移：1.4-A 旧存档战斗字段补默认值、新存档
   `weaponId/ammo/lockEnemyId/lastShotTick/lastShotSeq/
   shotRecords` 全字段往返保留、单字段损坏只回退该字段、
@@ -552,12 +666,21 @@ AI/移动/弹丸）、玩家开火结算、敌人攻击结算、玩家/敌人
   `Scene.applyMove` 拒绝且 `pos` 不变、死亡后开火/互动/
   切目标/切武器拒绝且不消耗 shotSeq、重连恢复
   `dead/deadTick` 后仍拒绝、客户端未禁用摇杆时服务器
-  仍拦截（不依赖客户端）。
-- 日志损坏安全暂停：JSON/SQLite 中间损坏后房间进入
-  safe-paused、tick 冻结、fire 被拒且不推进 lastShotSeq、
-  损坏文件与诊断信息保留；人工恢复（快照+损坏点前事件
-  重放）后幂等状态一致、已确认射击不重复结算，解除暂停
-  广播全量 resync。
+  仍拦截（不依赖客户端）；**死亡数据源专项（第四轮
+  P0-1）**：仅 `room.world.players[id].dead=true` 而
+  `room.players[]` 对象无 `dead` 字段时移动/互动/开火/
+  切换仍被拒绝（防 `player.dead` 误读）、世界玩家状态
+  缺失时安全拒绝、拒绝发生在 pos/速度预算/弹药/shotSeq
+  任何修改之前（逐项断言无副作用）。
+- 日志损坏安全暂停：JSON/SQLite 损坏后 `room.safePaused`
+  置位（`room.status` 不变）、tick 冻结、fire 被拒且不推进
+  lastShotSeq、损坏文件与诊断信息保留；**安全暂停运行时
+  专项（第四轮 P0-4）**：暂停期间伪造移动/互动/切目标/
+  切武器/其他世界变更全部被拒且无副作用、普通 `paused`
+  与 `safePaused` 区分（断线重连 ready 不解除安全暂停、
+  服务器重启恢复标记后仍暂停、普通快照保存不清除标记）；
+  人工恢复（快照+损坏点前事件重放）校验一致后才解除、
+  已确认射击不重复结算，解除暂停广播全量 resync。
 - 同步：敌人状态增量只发变化字段、双玩家增量重构一致且
   等于服务器视图（沿用 1.4-A 断言模式）、安静 tick 不重发
   静止敌人、resync 后敌人状态一致。
@@ -632,9 +755,24 @@ Chrome 进程 390×844 模拟，**非真机**）：建房加入→进入森林�
 | 3 | 日志损坏安全处理 | SQLite/JSON 中间损坏房间进入 safe-paused 安全暂停，幂等记录不完整不接受 fire，保留损坏文件与诊断信息，明确人工恢复流程与一致性校验后解除暂停；损坏暂停/拒绝射击/恢复幂等测试 | §6.3、§9 |
 
 等待 GPT 第四轮复审；结论前不编码、不合并、不删分支。
+
+## 14. 第四轮修订记录（GPT 第四轮复审四项）
+
+结论为「修改后通过，暂不允许编码」；本轮只改本文档，
+此前五项修订、六项范围定版与第三轮三项修订原样保留，
+未写任何 1.4-B 代码。
+
+| # | 问题 | 解决方式 | 落点 |
+|---|---|---|---|
+| P0-1 | `Scene.applyMove` 死亡数据源不明 | 死亡权威字段唯一位于 `room.world.players[player.id]`，`room.players[]` 不存副本、禁止 `player.dead`；applyMove/applyInteract/fire/switchTarget/switchWeapon 同源读取，找不到世界玩家状态安全拒绝，检查在 pos/预算/弹药/shotSeq 任何修改前；补误读与缺失专项测试 | §1、§3、§4.1、§6.1、§7、§9 |
+| P0-2 | JSON 尾记录 CRC 错误误截断 | 只以换行结尾区分未提交/已提交：无换行残缺尾段可截断；有换行结尾的记录 JSON 失败或 CRC 不匹配无论是否末行一律安全暂停，禁止凭末尾位置推断未提交；补已确认末条射击事后 CRC 损坏专项测试 | §6.3、§9 |
+| P0-3 | SQLite 日志校验结构不完整 | `room_events` 最终表结构含 `checksum`（SHA-256 覆盖 code/event_seq/player_id/shot_seq/payload），写入/读取均校验；快照边界 `B` 与序号连续/合法归档判断规则明确，损坏/缺口安全暂停不静默跳过；补 SQLite 损坏注入测试 | §3、§6.3、§9 |
+| P0-4 | `safe-paused` 运行时状态未定 | 定版为独立标记 `room.safePaused`（非 `room.status` 新状态），与普通 `paused` 正交区分；tick/移动/互动/fire/切换/世界变更统一拒绝规则、序列化持久化与重启恢复、重连/ready/快照不自动解除、人工校验后解除并广播全量；补暂停期间伪造请求专项测试 | §3、§4.1、§4.3、§6.3、§7、§9 |
+
+等待 GPT 第五轮复审；结论前不编码、不合并、不删分支。
 ---
 
 *本文件为 Demo 1.4-B 实施方案。§11 六项已定版、§12 第二轮
-五项、§13 第三轮三项已修订，GPT 正式复核通过后再开始编码；编码在
+五项、§13 第三轮三项、§14 第四轮四项已修订，GPT 正式复核通过后再开始编码；编码在
 `demo-1.4-b` 分支独立 PR 提交，等待独立代码复审，不合并、
 不删旧分支、不改冻结文件。*
