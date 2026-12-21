@@ -8,14 +8,14 @@ const v7 = JSON.stringify({ version: 7, resources: { scrap: 50, food: 20, data: 
   explored: { dock: true }, questsDone: { q1: true }, clicks: 9,
   startedAt: 0, lastTick: 0, won: false });
 
-ok('new state carries saveVersion 8', () => {
-  const s = C.newState(0); assert.equal(s.saveVersion, 8); assert.equal(s.version, 8);
+ok('new state carries saveVersion 9', () => {
+  const s = C.newState(0); assert.equal(s.saveVersion, 9); assert.equal(s.version, 9);
   assert.deepEqual(s.energy, { stored: 0, capacity: 100 });
 });
-ok('v7 save migrates to v8 without losing progress', () => {
+ok('v7 save migrates to v9 without losing progress', () => {
   const r = C.parseSave(v7, 0);
   assert.equal(r.ok, true); assert.equal(r.migratedFrom, 7);
-  assert.equal(r.state.saveVersion, 8);
+  assert.equal(r.state.saveVersion, 9);
   assert.equal(r.state.resources.scrap, 50);
   assert.equal(r.state.buildings.solar, 2);
   assert.equal(r.state.explored.dock, 1); // boolean -> count
@@ -40,7 +40,7 @@ ok('corrupt primary recovers from backup', () => {
 });
 ok('both corrupt -> fresh state, no throw', () => {
   const r = C.recoverSave('nope', null, 0);
-  assert.equal(r.source, 'new'); assert.equal(r.state.saveVersion, 8);
+  assert.equal(r.source, 'new'); assert.equal(r.state.saveVersion, 9);
 });
 ok('offline boundary: 0s, negative clock, exactly 8h, beyond 8h', () => {
   const base = () => { const s = C.newState(0); s.buildings.miner = 1; s.lastTick = 1000; return C.serialize(s); };

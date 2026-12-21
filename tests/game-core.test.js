@@ -15,5 +15,5 @@ ok('save round-trip + offline capped 8h', () => {
   assert.equal(back.resources.scrap, 0.5 * 8 * 3600);
 });
 ok('corrupt / old-version save rejected', () => { assert.equal(C.deserialize('{bad'), null); assert.equal(C.deserialize('{"version":1}'), null); });
-ok('engine wins game', () => { const s = C.newState(0); s.resources.scrap = 200; s.resources.data = 50; assert.equal(C.build(s, 'engine'), true); assert.equal(s.won, true); });
+ok('engine locked until ark repaired (no bypass)', () => { const s = C.newState(0); s.resources.scrap = 999999; s.resources.data = 999999; assert.equal(C.build(s, 'engine'), false); assert.equal(s.won, false); });
 console.log(`\n${n} tests passed`);
