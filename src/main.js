@@ -33,7 +33,7 @@ function render() {
   });
   if (tab === 'explore') C.ZONES.forEach(function (z) {
     html += '<div class="card"><div>' + z.name + '<small>消耗食物 ' + z.cost + ' · 奖励 ' + costText(z.reward) + '</small></div>' +
-      '<button data-zone="' + z.id + '"' + (state.explored[z.id] || state.resources.food < z.cost ? ' disabled' : '') + '>' +
+      '<button data-zone="' + z.id + '"' + (state.explored[z.id] || !C.canAfford(state, z.cost) ? ' disabled' : '') + '>' +
       (state.explored[z.id] ? '已探索' : '探索') + '</button></div>';
   });
   if (tab === 'quests') C.QUESTS.forEach(function (q) {
@@ -45,7 +45,7 @@ function render() {
 }
 document.addEventListener('click', function (e) {
   var b = e.target.closest('button'); if (!b) return;
-  if (b.id === 'scavenge') { state.resources.scrap += 1; state.clicks++; }
+  if (b.id === 'scavenge') { state.resources.scrap += C.BALANCE.scavengeAmount; state.clicks++; }
   if (b.dataset.tab) { tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); }); }
   if (b.dataset.build) C.build(state, b.dataset.build);
   if (b.dataset.zone) C.explore(state, b.dataset.zone);

@@ -1,24 +1,16 @@
 /* 《最后的方舟》The Last Ark - Demo 0.8 core logic (pure, testable in Node + browser) */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.ArkCore = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./balance.json'));
+  else {
+    if (!root.ArkBalance) throw new Error('ArkBalance missing: load balance.js before game-core.js');
+    root.ArkCore = factory(root.ArkBalance);
+  }
+})(typeof self !== 'undefined' ? self : this, function (BALANCE) {
   'use strict';
   var SAVE_VERSION = 8;
   var MIN_SUPPORTED_SAVE = 7;
-  var BUILDINGS = {
-    solar:  { name: '太阳能阵列', cost: { scrap: 10 }, energy: 2,   rate: {} },
-    miner:  { name: '采矿机',     cost: { scrap: 15 }, energy: -1,  rate: { scrap: 0.5 } },
-    farm:   { name: '水培农场',   cost: { scrap: 20 }, energy: -1,  rate: { food: 0.4 } },
-    lab:    { name: '研究舱',     cost: { scrap: 40, food: 10 }, energy: -2, rate: { data: 0.2 } },
-    engine: { name: '方舟引擎',   cost: { scrap: 200, data: 50 }, energy: -5, rate: {} }
-  };
-  var ZONES = [
-    { id: 'dock',    name: '残骸码头', cost: 0,  reward: { scrap: 20 } },
-    { id: 'reactor', name: '反应堆区', cost: 30, reward: { scrap: 60, data: 10 } },
-    { id: 'bridge',  name: '舰桥',     cost: 80, reward: { data: 40 } },
-    { id: 'ark',     name: '方舟核心', cost: 150, reward: { data: 80 } }
-  ];
+  var BUILDINGS = BALANCE.buildings;
+  var ZONES = BALANCE.zones;
   var QUESTS = [
     { id: 'q1', name: '收集 30 废料', check: function (s) { return s.resources.scrap >= 30; }, reward: { food: 10 } },
     { id: 'q2', name: '建造采矿机',   check: function (s) { return s.buildings.miner >= 1; }, reward: { scrap: 20 } },
@@ -28,9 +20,9 @@
   function newState(now) {
     var t = (typeof now === 'number') ? now : Date.now();
     return { saveVersion: SAVE_VERSION, version: SAVE_VERSION,
-      resources: { scrap: 0, food: 10, data: 0 },
-      energy: { stored: 0, capacity: 100 },
-      buildings: { solar: 1, miner: 0, farm: 0, lab: 0, engine: 0 },
+      resources: Object.assign({}, BALANCE.starting.resources),
+      energy: { stored: BALANCE.energy.initialStored, capacity: BALANCE.energy.baseCapacity },
+      buildings: Object.assign({ solar: 0, miner: 0, farm: 0, lab: 0, engine: 0 }, BALANCE.starting.buildings),
       explored: {}, questsDone: {}, clicks: 0, startedAt: t, lastTick: t, won: false };
   }
   function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
@@ -65,7 +57,7 @@
     return s;
   }
   function energyBalance(s) {
-    var e = 0; for (var k in BUILDINGS) e += BUILDINGS[k].energy * (s.buildings[k] || 0); return e;
+    var e = 0; for (var k in BUILDINGS) e += (BUILDINGS[k].energyProduction - BUILDINGS[k].energyConsumption) * (s.buildings[k] || 0); return e;
   }
   function rates(s) { // per second; production halts (not negative) when energy < 0
     var r = { scrap: 0, food: 0, data: 0 };
@@ -91,8 +83,8 @@
   }
   function explore(s, zoneId) {
     var z = ZONES.filter(function (x) { return x.id === zoneId; })[0];
-    if (!z || s.explored[zoneId] || s.resources.food < z.cost) return false;
-    s.resources.food -= z.cost; s.explored[zoneId] = true;
+    if (!z || s.explored[zoneId] || !canAfford(s, z.cost)) return false;
+    pay(s, z.cost); s.explored[zoneId] = (s.explored[zoneId] || 0) + 1;
     for (var k in z.reward) s.resources[k] += z.reward[k];
     return true;
   }
@@ -118,7 +110,7 @@
     var s = migrateSave(raw, now);
     if (!s) return { ok: false, state: null, error: 'unsupported-or-corrupt' };
     var t = (typeof now === 'number') ? now : Date.now();
-    var dt = Math.min(Math.max((t - s.lastTick) / 1000, 0), 8 * 3600); // offline cap 8h
+    var dt = Math.min(Math.max((t - s.lastTick) / 1000, 0), BALANCE.offlineCapHours * 3600);
     tick(s, dt);
     if (dt > 0) s.lastTick = t;
     return { ok: true, state: s, migratedFrom: (from !== SAVE_VERSION ? from : null), error: null };
@@ -136,7 +128,7 @@
     var r = parseSave(json, now);
     return r.ok ? r.state : null;
   }
-  return { SAVE_VERSION: SAVE_VERSION, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
+  return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
     newState: newState, energyBalance: energyBalance, rates: rates, tick: tick,
     canAfford: canAfford, build: build, explore: explore, claimQuests: claimQuests,
     serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,
