@@ -1,5 +1,5 @@
 'use strict';
-/* Builds single-file build/demo-0.8.html + build/index.html from src/.
+/* Builds single-file build/demo-0.9.html + build/index.html from src/.
    Never touches build/demo-0.7.html (frozen baseline). */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,6 +12,6 @@ html = html.replace('<script src="balance.js"></script><script src="game-core.js
   '<script>\n' + read('src/balance.js') + '\n</script>\n<script>\n' + read('src/game-core.js') +
   '\n</script>\n<script>\n' + read('src/main.js') + '\n</script>');
 if (html.includes('src="') || html.includes('href="style.css"')) throw new Error('external refs remain');
-fs.writeFileSync(path.join(root, 'build', 'demo-0.8.html'), html);
+fs.writeFileSync(path.join(root, 'build', 'demo-0.9.html'), html);
 fs.writeFileSync(path.join(root, 'build', 'index.html'), html);
-console.log('build/demo-0.8.html + build/index.html written (' + html.length + ' bytes)');
+console.log('build/demo-0.9.html + build/index.html written (' + html.length + ' bytes)');
