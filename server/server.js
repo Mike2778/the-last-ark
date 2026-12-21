@@ -1,12 +1,15 @@
 'use strict';
 /* 《最后的方舟》coop phase-1 server: HTTP static + WebSocket rooms.
-   Zero npm dependencies. Run: node server/server.js  (PORT, ARK_DB env)
+   WebSocket via the `ws` library (npm install first).
+   Run: node server/server.js  (PORT, ARK_DB, NODE_ENV,
+   ARK_ALLOWED_ORIGINS, ARK_ALLOW_NO_ORIGIN, ARK_MAX_ROOMS env)
    Single-player is untouched: this server only serves coop/ + src assets
    read-only and never writes the single-player save. */
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { handleUpgrade } = require('./ws.js');
+const { createWebSocketServer } = require('./ws.js');
+const { RateLimiter } = require('./rate-limit.js');
 const { openStore } = require('./store.js');
 const { RoomManager } = require('./rooms.js');
 
@@ -23,14 +26,16 @@ function createServer(opts) {
   const store = openStore(opts.dbPath || process.env.ARK_DB ||
     path.join(__dirname, 'data', 'rooms.db'));
   const manager = new RoomManager(store, opts);
-  const joinAttempts = new Map(); // ip -> [timestamps] (invite-code guessing guard)
-
-  function rateLimited(ip) {
-    const now = Date.now();
-    const arr = (joinAttempts.get(ip) || []).filter((t) => now - t < 60000);
-    arr.push(now); joinAttempts.set(ip, arr);
-    return arr.length > 20;
-  }
+  // Per-IP sliding-window limits; expired records are pruned on hit
+  // and by the sweep timer so neither map grows unbounded.
+  const joinLimiter = new RateLimiter({   // invite-code guessing guard
+    limit: opts.joinLimit || 20, windowMs: opts.joinWindowMs || 60000 });
+  const createLimiter = new RateLimiter({ // mass room-creation guard
+    limit: opts.createLimit || 10, windowMs: opts.createWindowMs || 600000 });
+  const maxRooms = opts.maxRooms || Number(process.env.ARK_MAX_ROOMS || 1000);
+  const wss = createWebSocketServer(opts);
+  let liveConns = 0;
+  const maxConns = opts.maxConns || 2000;
   function send(conn, obj) { conn.send(JSON.stringify(obj)); }
   function broadcast(room) {
     const msg = JSON.stringify({ type: 'state', state: room.publicState() });
@@ -63,9 +68,11 @@ function createServer(opts) {
     });
   });
 
-  server.on('upgrade', (req, socket) => {
+  server.on('upgrade', (req, socket, head) => {
     if ((req.url || '').split('?')[0] !== '/ws') { socket.destroy(); return; }
-    handleUpgrade(req, socket, (conn) => {
+    if (liveConns >= maxConns) { socket.destroy(); return; }
+    wss.handleUpgrade(req, socket, head, (conn) => {
+      liveConns++;
       const ip = req.socket.remoteAddress || 'unknown';
       let session = null; // {room, player}
       let msgCount = 0, windowStart = Date.now();
@@ -91,6 +98,8 @@ function createServer(opts) {
         }
         if (m.type === 'create') {
           if (session) return send(conn, { type: 'error', error: 'already-in-room' });
+          if (createLimiter.hit(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
+          if (manager.rooms.size >= maxRooms) return send(conn, { type: 'error', error: 'server-full' });
           const { room, player } = manager.createRoom(m.nickname);
           send(conn, { type: 'joined', code: room.code, playerId: player.id, token: player.token });
           bind(room, room.players[0]);
@@ -98,7 +107,7 @@ function createServer(opts) {
         }
         if (m.type === 'join') {
           if (session) return send(conn, { type: 'error', error: 'already-in-room' });
-          if (rateLimited(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
+          if (joinLimiter.hit(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
           const r = manager.joinRoom(m.code, m.nickname);
           if (r.error) return send(conn, { type: 'error', error: r.error });
           send(conn, { type: 'joined', code: r.room.code, playerId: r.player.id, token: r.player.token });
@@ -107,7 +116,7 @@ function createServer(opts) {
         }
         if (m.type === 'reconnect') {
           if (session) return send(conn, { type: 'error', error: 'already-in-room' });
-          if (rateLimited(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
+          if (joinLimiter.hit(ip)) return send(conn, { type: 'error', error: 'rate-limited' });
           const r = manager.authenticate(m.code, m.playerId, m.token);
           if (r.error) return send(conn, { type: 'error', error: r.error });
           send(conn, { type: 'joined', code: r.room.code, playerId: r.player.id, reconnected: true });
@@ -144,6 +153,7 @@ function createServer(opts) {
         send(conn, { type: 'error', error: 'unknown-type' });
       });
       conn.on('close', () => {
+        liveConns = Math.max(0, liveConns - 1);
         if (!session) return;
         const { room, player } = session;
         session = null;
@@ -160,17 +170,24 @@ function createServer(opts) {
   const tickTimer = setInterval(() => {
     for (const room of manager.tickAll(1)) broadcast(room);
   }, 1000);
-  const sweepTimer = setInterval(() => manager.sweepExpired(), 60000);
+  const sweepTimer = setInterval(() => {
+    manager.sweepExpired();
+    joinLimiter.cleanup(); createLimiter.cleanup();
+  }, 60000);
   const pingTimer = setInterval(() => {
     for (const room of manager.rooms.values()) {
-      for (const conn of room.conns.values()) conn.ping();
+      for (const conn of room.conns.values()) {
+        if (!conn.isAlive) { conn.terminate(); continue; } // dead socket
+        conn.isAlive = false; conn.ping();
+      }
     }
   }, 30000);
   server.on('close', () => {
     clearInterval(tickTimer); clearInterval(sweepTimer); clearInterval(pingTimer);
-    store.close();
+    wss.close(); store.close();
   });
   server.arkManager = manager;
+  server.arkRateLimiters = { join: joinLimiter, create: createLimiter };
   server.arkStore = store;
   return server;
 }

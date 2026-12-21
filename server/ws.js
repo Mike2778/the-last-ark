@@ -1,99 +1,93 @@
 'use strict';
-/* Minimal RFC 6455 WebSocket server (zero dependencies).
-   Supports: handshake, text frames (incl. fragmentation), ping/pong,
-   close. Client frames must be masked per spec; payload capped. */
-const crypto = require('node:crypto');
+/* WebSocket layer backed by the mature `ws` library (RFC 6455).
+   Replaces the phase-1 hand-rolled implementation per PR #5 review:
+   handshake validation, control frames, fragmentation, masking,
+   UTF-8 validation and payload limits are handled by `ws`.
+   This module only adds: Origin allowlist, binary-message rejection,
+   a small connection wrapper matching the server's needs, and
+   heartbeat bookkeeping. Run `npm install` before starting. */
+const { WebSocketServer, WebSocket } = require('ws');
 const { EventEmitter } = require('node:events');
 
-const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD = 64 * 1024;
 
+function parseAllowedOrigins(value) {
+  if (Array.isArray(value)) return value.map(String).map((s) => s.trim()).filter(Boolean);
+  return String(value || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/* Origin policy:
+   - Same-origin (Origin host == Host header) is always allowed:
+     that is our own coop page, in dev and production alike.
+   - Explicit allowlist (ARK_ALLOWED_ORIGINS, comma-separated full
+     origins) for a separately hosted frontend.
+   - Development additionally allows localhost origins (any port).
+   - Production rejects every other browser Origin, so arbitrary
+     websites cannot open sockets to the production service.
+   - Requests without Origin (native clients, tests, curl) are
+     allowed in development; in production they are rejected unless
+     ARK_ALLOW_NO_ORIGIN=1 (browsers always send Origin on WS). */
+function isOriginAllowed(origin, host, opts) {
+  opts = opts || {};
+  const production = opts.production != null
+    ? !!opts.production : process.env.NODE_ENV === 'production';
+  const allowNoOrigin = opts.allowNoOrigin != null
+    ? !!opts.allowNoOrigin
+    : (process.env.ARK_ALLOW_NO_ORIGIN === '1' || !production);
+  if (!origin) return allowNoOrigin;
+  let url;
+  try { url = new URL(origin); } catch (e) { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (host && url.host === host) return true;
+  const allowed = parseAllowedOrigins(
+    opts.allowedOrigins != null ? opts.allowedOrigins : process.env.ARK_ALLOWED_ORIGINS);
+  if (allowed.includes(url.origin) || allowed.includes(origin)) return true;
+  if (!production && ['localhost', '127.0.0.1', '::1'].includes(url.hostname)) return true;
+  return false;
+}
+
 class WSConnection extends EventEmitter {
-  constructor(socket) {
+  constructor(ws) {
     super();
-    this.socket = socket;
-    this.buf = Buffer.alloc(0);
-    this.fragments = [];
-    this.open = true;
-    socket.on('data', (d) => this._data(d));
-    socket.on('close', () => this._closed());
-    socket.on('error', () => this._closed());
+    this.ws = ws;
+    this.isAlive = true;
+    ws.on('pong', () => { this.isAlive = true; this.emit('pong'); });
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) { this.close(1003); return; } // protocol is JSON text only
+      this.emit('message', data.toString('utf8'));
+    });
+    ws.on('close', () => this.emit('close'));
+    ws.on('error', () => { /* close event follows; avoid crashing */ });
   }
-  _closed() {
-    if (!this.open) return;
-    this.open = false;
-    this.emit('close');
-  }
-  _data(chunk) {
-    this.buf = Buffer.concat([this.buf, chunk]);
-    for (;;) {
-      if (this.buf.length < 2) return;
-      const b0 = this.buf[0], b1 = this.buf[1];
-      const fin = !!(b0 & 0x80), opcode = b0 & 0x0f;
-      const masked = !!(b1 & 0x80);
-      let len = b1 & 0x7f, off = 2;
-      if (len === 126) { if (this.buf.length < off + 2) return; len = this.buf.readUInt16BE(off); off += 2; }
-      else if (len === 127) {
-        if (this.buf.length < off + 8) return;
-        const big = this.buf.readBigUInt64BE(off); off += 8;
-        if (big > BigInt(MAX_PAYLOAD)) return this.close(1009);
-        len = Number(big);
-      }
-      if (len > MAX_PAYLOAD) return this.close(1009);
-      if (!masked) return this.close(1002); // RFC: server must close unmasked client frames
-      if (this.buf.length < off + 4 + len) return;
-      const mask = this.buf.subarray(off, off + 4); off += 4;
-      const payload = Buffer.from(this.buf.subarray(off, off + len));
-      for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
-      this.buf = this.buf.subarray(off + len);
-      if (opcode === 0x8) { this.close(1000); return; }
-      if (opcode === 0x9) { this._frame(0x0a, payload); continue; }
-      if (opcode === 0x0a) { this.emit('pong'); continue; }
-      if (opcode === 0x1 || opcode === 0x0) {
-        this.fragments.push(payload);
-        if (fin) {
-          const msg = Buffer.concat(this.fragments).toString('utf8');
-          this.fragments = [];
-          this.emit('message', msg);
-        }
-        continue;
-      }
-      return this.close(1003); // binary etc. unsupported
-    }
-  }
-  _frame(opcode, payload) {
-    if (!this.open) return;
-    const len = payload.length;
-    let head;
-    if (len < 126) { head = Buffer.alloc(2); head[1] = len; }
-    else if (len < 65536) { head = Buffer.alloc(4); head[1] = 126; head.writeUInt16BE(len, 2); }
-    else { head = Buffer.alloc(10); head[1] = 127; head.writeBigUInt64BE(BigInt(len), 2); }
-    head[0] = 0x80 | opcode;
-    try { this.socket.write(Buffer.concat([head, payload])); } catch (e) { this._closed(); }
-  }
-  send(text) { this._frame(0x1, Buffer.from(String(text), 'utf8')); }
-  ping() { this._frame(0x9, Buffer.alloc(0)); }
+  get open() { return this.ws.readyState === WebSocket.OPEN; }
+  send(text) { if (this.open) this.ws.send(String(text)); }
+  ping() { if (this.open) this.ws.ping(); }
   close(code) {
-    if (!this.open) return;
-    const p = Buffer.alloc(2); p.writeUInt16BE(code || 1000, 0);
-    this._frame(0x8, p);
-    this.open = false;
-    try { this.socket.end(); } catch (e) { /* ignore */ }
-    this.emit('close');
+    try { this.ws.close(code || 1000); } catch (e) { /* already closing */ }
   }
+  terminate() { try { this.ws.terminate(); } catch (e) { /* ignore */ } }
 }
 
-function handleUpgrade(req, socket, onConnection) {
-  const key = req.headers['sec-websocket-key'];
-  if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
-    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); socket.destroy(); return;
-  }
-  const accept = crypto.createHash('sha1').update(key + GUID).digest('base64');
-  socket.write(
-    'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
-    'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n');
-  socket.setNoDelay(true);
-  onConnection(new WSConnection(socket), req);
+function createWebSocketServer(opts) {
+  opts = opts || {};
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_PAYLOAD,
+    perMessageDeflate: false,
+    verifyClient(info, cb) {
+      const host = info.req.headers.host;
+      if (isOriginAllowed(info.origin, host, opts)) cb(true);
+      else cb(false, 403, 'Forbidden origin');
+    },
+  });
+  return {
+    handleUpgrade(req, socket, head, onConnection) {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        onConnection(new WSConnection(ws), req);
+      });
+    },
+    close() { wss.close(); },
+  };
 }
 
-module.exports = { handleUpgrade, WSConnection, MAX_PAYLOAD };
+module.exports = { createWebSocketServer, isOriginAllowed, parseAllowedOrigins, MAX_PAYLOAD };

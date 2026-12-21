@@ -8,5 +8,8 @@
     "build:balance": "node scripts/build-balance.js",
     "build:demo": "node scripts/build-demo.js",
     "coop": "node server/server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
   }
 }
