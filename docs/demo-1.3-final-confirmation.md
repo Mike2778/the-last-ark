@@ -1,17 +1,17 @@
 # Demo 1.3 PR #7 最终合并前确认
 
 日期：2026-12-21（Asia/Shanghai）
-状态：未合并 PR #7，未删除任何旧分支，等待 GPT 最后一次确认。
+状态：GPT 最终复审通过、批准合并 PR #7；未删除任何旧分支。
 
 ## 1. 准确 commit SHA
 
-- PR #7：`demo-1.3` → `demo-1.0.1`，远端读回 head =
-  `8cdf8514d9f1265fd64679bd534ab20107e28a25`，base =
-  `8fb68c9b3af11a9ef324681852827eefabe7e03d`，state=open、merged=false、
-  mergeable_state=clean。
-- 本次确认的 186 项 / 17 文件测试与浏览器 15/15 均在上述 head
-  `8cdf8514` 的代码上实际运行（本地工作区与该 commit 同步记录一致）。
-- 本报告本身将作为新 commit 推到 `demo-1.3`，不改变被确认的代码。
+- PR #7：`demo-1.3` → `demo-1.0.1`，GPT 复核的最新 head =
+  `15989bb1e8acfe006eefea15b665a05033e82fdd`，base =
+  `8fb68c9b3af11a9ef324681852827eefabe7e03d`，mergeable_state=clean。
+- 186 项 / 17 文件测试与浏览器 15/15 在功能代码 `8cdf8514` 上实际运行；
+  其后 `15989bb1` 仅修复浏览器脚本自动创建截图目录（见第 3 节），
+  并已在干净环境复跑 npm test 与双窗口验收，均通过。
+- 本次同步更新本报告后按正常流程合并 PR #7 到 `demo-1.0.1`。
 
 ## 2. 干净环境 npm ci && npm test
 
@@ -41,10 +41,10 @@ A 方舟修复→B 同步、B 维修故障双窗口清零且服务器扣约 50 s
 按钮禁用、B 断线 A 暂停、B 重连恢复共享状态、无横向溢出、
 控制台/页面错误 0。完整输出见附录 C。
 
-已知小 caveat：脚本写截图到 `docs/screenshots/`，该目录在本地工作区
-存在但 PNG 不入仓；全新 clone 若无此目录需先 `mkdir -p docs/screenshots`
-再运行（本次干净副本即如此处理，首次运行因缺目录在截图步失败、
-补目录后 15/15）。建议后续给脚本加 mkdirSync，本次未改代码。
+截图目录修复（commit `15989bb1`）：`scripts/coop-1.3-browser-check.js`
+已加入 `fs.mkdirSync(shotDir, { recursive: true })`，自动创建
+`docs/screenshots/`；已在删除该目录的干净副本中实证直接运行成功、
+目录自动创建并生成截图，无需任何手动建目录步骤。
 
 ## 4. storyChoice 仍为已知 stub
 
@@ -71,7 +71,7 @@ Android/iOS 真机、两台真实手机、公网 HTTPS/WSS 与生产部署未验
 Chrome 移动视口模拟不冒充真机。CI workflow 仍因 GitHub App 无
 workflows 权限未入仓。
 
-结论：合并前确认全部通过，等待 GPT 最后一次确认；未合并 PR #7。
+结论：GPT 最终复审通过，批准合并 PR #7 到 `demo-1.0.1`；不删除任何旧分支。
 
 ## 附录 A：npm ci 完整输出（退出码 0）
 
