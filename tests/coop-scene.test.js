@@ -11,6 +11,7 @@ const os = require('node:os');
 const assert = require('node:assert');
 const { createServer } = require('../server/server.js');
 const Map = require('../coop/scene-map.js');
+const Scene = require('../server/scene.js');
 
 let passed = 0;
 function ok(name) { passed++; console.log('ok - ' + name); }
@@ -42,6 +43,7 @@ class Client {
       setTimeout(() => reject(new Error('timeout')), timeoutMs || 6000);
     });
   }
+  drain(type) { this.queue = this.queue.filter((m) => m.type !== type); }
   posOf(id) {
     const list = this.lastPositions || (this.lastState && this.lastState.players);
     return list && list.find((p) => p.id === id);
@@ -75,6 +77,79 @@ async function main() {
   assert.strictEqual(Map.FACILITIES.length, 5);
   ok('map: 5 facilities solid, spawns walkable');
 
+  /* P0 lobby gate + speed budget, deterministic unit level.
+     Injected clock: cumulative displacement must never exceed
+     SPEED * real elapsed time (plus the one-message bank cap). */
+  {
+    const mkPlayer = (x, y) => ({ pos: { x, y, dir: 'down', moving: false }, lastMoveAt: 0 });
+    for (const status of ['lobby', 'paused', 'closed']) {
+      const p = mkPlayer(368, 300);
+      for (let i = 0; i < 20; i++) {
+        const r = Scene.applyMove({ status }, p, { dx: 1, dy: 0 }, 1000 + i * 70);
+        assert.strictEqual(r.ok, false, status + ' must reject move');
+      }
+      assert.strictEqual(p.pos.x, 368, status + ' coordinates unchanged');
+      assert.strictEqual(p.lastMoveAt, 0, status + ' banks no move time');
+    }
+    ok('P0 unit: lobby/paused/closed reject move, coordinates unchanged');
+
+    // Sustained high-frequency: 200 msgs, one every 10ms (2s wall).
+    const p = mkPlayer(200, 262);
+    const t0 = 100000;
+    for (let i = 0; i < 200; i++) {
+      Scene.applyMove({ status: 'playing' }, p, { dx: 1, dy: 0 }, t0 + i * 10);
+    }
+    const elapsedSec = 199 * 10 / 1000;
+    const disp = p.pos.x - 200;
+    assert.ok(disp <= Map.SPEED * elapsedSec + 0.001,
+      'cumulative ' + disp.toFixed(1) + 'px <= budget ' +
+      (Map.SPEED * elapsedSec).toFixed(1) + 'px');
+    assert.ok(disp > Map.SPEED * elapsedSec * 0.8, 'still moves at ~full speed');
+    ok('P1 unit: sustained 100msg/s cumulative displacement within time budget');
+
+    // Burst: 100 msgs at the same instant after long idle.
+    const q = mkPlayer(200, 262);
+    Scene.applyMove({ status: 'playing' }, q, { dx: 0, dy: 0 }, t0); // arm clock
+    for (let i = 0; i < 100; i++) {
+      Scene.applyMove({ status: 'playing' }, q, { dx: 1, dy: 0 }, t0 + 60000);
+    }
+    assert.ok(q.pos.x - 200 <= Map.SPEED * Scene.MAX_DT_MS / 1000 + 0.001,
+      'burst bank capped at one message: ' + (q.pos.x - 200).toFixed(1) + 'px');
+    ok('P1 unit: instant burst after idle capped to MAX_DT bank');
+
+    // Abnormal vectors: non-finite / string / huge / coordinate writes.
+    const z = mkPlayer(368, 262);
+    for (const bad of [{ dx: NaN, dy: 0 }, { dx: Infinity, dy: 0 },
+        { dx: '1', dy: 0 }, { dx: null, dy: 0 }, {}, null,
+        { x: 700, y: 500, dx: 0, dy: 0 }, { pos: { x: 1, y: 1 }, dx: 1, dy: 0 }]) {
+      assert.strictEqual(
+        Scene.applyMove({ status: 'playing' }, z, bad, t0 + 5000).ok, false,
+        'reject ' + JSON.stringify(bad));
+    }
+    assert.strictEqual(z.pos.x, 368);
+    const huge = mkPlayer(200, 262);
+    Scene.applyMove({ status: 'playing' }, huge, { dx: 0, dy: 0 }, t0);
+    Scene.applyMove({ status: 'playing' }, huge, { dx: 1e9, dy: 1e9 }, t0 + 70);
+    assert.ok(Math.hypot(huge.pos.x - 200, huge.pos.y - 262) <=
+      Map.SPEED * 0.07 + 0.001, 'huge vector normalized to speed');
+    ok('P1 unit: abnormal vectors + coordinate writes rejected/clamped');
+
+    // Boundary + building collision under repeated pressure.
+    const edge = mkPlayer(24, 300);
+    for (let i = 0; i < 60; i++) {
+      Scene.applyMove({ status: 'playing' }, edge, { dx: -1, dy: 0 }, t0 + i * 70);
+    }
+    assert.ok(edge.pos.x >= Map.PLAYER_RADIUS + 4 - 0.001 && !Map.collides(edge.pos.x, edge.pos.y),
+      'stopped at map boundary x=' + edge.pos.x.toFixed(1));
+    const wall = mkPlayer(416, 200);
+    for (let i = 0; i < 60; i++) {
+      Scene.applyMove({ status: 'playing' }, wall, { dx: 0, dy: -1 }, t0 + i * 70);
+    }
+    assert.ok(!Map.collides(wall.pos.x, wall.pos.y) && wall.pos.y > 160,
+      'stopped at ark wall y=' + wall.pos.y.toFixed(1));
+    ok('P1 unit: boundary + building collision hold under repeated moves');
+  }
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-scene-'));
   const server = createServer({ dbPath: path.join(dir, 'rooms.db') });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -83,10 +158,41 @@ async function main() {
     const a = new Client(port);
     await a.send({ type: 'create', nickname: 'Alice' });
     const ja = await a.waitFor((m) => m.type === 'joined');
+    await sleep(250);
+    // P0: only one player in lobby -> move rejected, coords unchanged.
+    const spawnA = a.posOf(ja.playerId);
+    for (let i = 0; i < 5; i++) { await a.send({ type: 'move', dx: 1, dy: 0 }); await sleep(70); }
+    const lobbyRej = await a.waitFor((m) => m.type === 'moveRejected');
+    assert.strictEqual(lobbyRej.reason, 'not-playing');
+    await sleep(200);
+    assert.strictEqual(a.posOf(ja.playerId).x, spawnA.x);
+    assert.strictEqual(a.posOf(ja.playerId).y, spawnA.y);
+    a.drain('moveRejected');
+    ok('P0: single player in lobby cannot move');
     const b = new Client(port);
     await b.send({ type: 'join', code: ja.code, nickname: 'Bob' });
     const jb = await b.waitFor((m) => m.type === 'joined');
+    await sleep(250);
+    // P0: both present but neither ready -> still locked.
+    const spawnB = b.posOf(jb.playerId);
+    for (let i = 0; i < 5; i++) { await b.send({ type: 'move', dx: -1, dy: 0 }); await sleep(70); }
+    assert.strictEqual((await b.waitFor((m) => m.type === 'moveRejected')).reason, 'not-playing');
+    await sleep(200);
+    assert.strictEqual(b.posOf(jb.playerId).x, spawnB.x);
+    b.drain('moveRejected');
+    ok('P0: both present, neither ready, cannot move');
+    // P0: only A ready -> still locked for both.
     await a.send({ type: 'ready', ready: true });
+    await sleep(200);
+    await b.send({ type: 'move', dx: -1, dy: 0 });
+    assert.strictEqual((await b.waitFor((m) => m.type === 'moveRejected')).reason, 'not-playing');
+    await a.send({ type: 'move', dx: 1, dy: 0 });
+    assert.strictEqual((await a.waitFor((m) => m.type === 'moveRejected')).reason, 'not-playing');
+    await sleep(200);
+    assert.strictEqual(b.posOf(jb.playerId).x, spawnB.x);
+    assert.strictEqual(a.posOf(ja.playerId).x, spawnA.x);
+    a.drain('moveRejected'); b.drain('moveRejected');
+    ok('P0: only one ready, movement still locked');
     await b.send({ type: 'ready', ready: true });
     await sleep(300);
     assert.strictEqual(b.lastState.status, 'playing');
@@ -184,6 +290,42 @@ async function main() {
     assert.strictEqual(wh.result.ok, true);
     assert.ok(wh.result.resources && typeof wh.result.resources.scrap === 'number');
     ok('warehouse interact returns shared resources snapshot');
+
+    // P1 pressure: sustained high-frequency move over a real socket.
+    // Cumulative displacement must fit SPEED * real elapsed time.
+    await drive(a, ja.playerId, 240, 262);
+    const pressStart = a.posOf(ja.playerId);
+    const pressT0 = Date.now();
+    for (let i = 0; i < 120; i++) { await a.send({ type: 'move', dx: 1, dy: 0 }); await sleep(10); }
+    await a.send({ type: 'move', dx: 0, dy: 0 });
+    await sleep(300);
+    const pressElapsed = (Date.now() - pressT0) / 1000;
+    const pressDisp = a.posOf(ja.playerId).x - pressStart.x;
+    assert.ok(pressDisp <= Map.SPEED * pressElapsed + 2,
+      'high-freq cumulative ' + pressDisp.toFixed(1) + 'px <= budget ' +
+      (Map.SPEED * pressElapsed).toFixed(1) + 'px over ' + pressElapsed.toFixed(2) + 's');
+    assert.ok(pressDisp > 60, 'high-freq still moves: ' + pressDisp.toFixed(1) + 'px');
+    ok('P1: sustained high-frequency socket moves within cumulative budget');
+    // Burst: 60 messages at once after idle banks at most MAX_DT.
+    await sleep(400);
+    const burstStart = a.posOf(ja.playerId);
+    for (let i = 0; i < 60; i++) a.ws.send(JSON.stringify({ type: 'move', dx: 1, dy: 0 }));
+    await sleep(350);
+    const burstDisp = a.posOf(ja.playerId).x - burstStart.x;
+    assert.ok(burstDisp <= Map.SPEED * Scene.MAX_DT_MS / 1000 + 2,
+      'burst displacement ' + burstDisp.toFixed(1) + 'px capped');
+    await a.send({ type: 'move', dx: 0, dy: 0 });
+    a.drain('moveRejected');
+    ok('P1: 60-message burst cannot exceed banked speed budget');
+    // Abnormal vectors over the wire.
+    const abStart = a.posOf(ja.playerId);
+    await a.send({ type: 'move', dx: 'fast', dy: 0 });
+    assert.strictEqual((await a.waitFor((m) => m.type === 'moveRejected')).reason, 'bad-move');
+    await a.send({ type: 'move', dx: null, dy: null });
+    assert.strictEqual((await a.waitFor((m) => m.type === 'moveRejected')).reason, 'bad-move');
+    await sleep(200);
+    assert.ok(Math.abs(a.posOf(ja.playerId).x - abStart.x) < 2);
+    ok('P1: abnormal direction vectors rejected over socket');
 
     // 6. disconnect: avatar offline + stopped, world paused, A cannot move
     const pbBefore = a.posOf(jb.playerId);

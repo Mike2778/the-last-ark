@@ -90,8 +90,53 @@ crisisAction / repairArk 五个入口，第一阶段明确返回
   反向代理需透传 Host、Origin、Upgrade 头。
 - 限速：创建房间每 IP 10 次/10 分钟，join/reconnect 20 次/分钟，
   过期记录定期清理；全局房间上限 `ARK_MAX_ROOMS`（默认 1000）。
-  代理后 IP 相同会共享配额，生产需代理层真实 IP 限速；
-  当前不信任 X-Forwarded-For（防伪造）。
+
+### 生产代理与 IP 限速（Demo 1.2 复审 P1）
+`X-Forwarded-For` 是可伪造头，**默认不信任**：只有直连 TCP 对端
+在显式可信代理名单内时才解析它。配置
+`ARK_TRUSTED_PROXIES`（逗号分隔的精确 IP 或 IPv4 CIDR，如
+`127.0.0.1,172.16.0.0/12`）；没有 trust-all 开关，`*` 会被忽略。
+解析规则：从 XFF 链右侧起跳过可信跳，第一个不可信跳即真实
+客户端（伪造的前置条目无法掩盖真实 IP）；链畸形时回退到直连
+对端 IP。限速桶以解析后的客户端 IP 为键。
+
+部署形态与限速行为：
+1. **直接部署**（无代理，不设 `ARK_TRUSTED_PROXIES`）：限速键 =
+   直连对端 IP，客户端伪造 XFF 无效。适合局域网/单机。
+2. **反向代理部署**（Nginx/Caddy/云 LB 在本机或内网）：把代理
+   的来源 IP/CIDR 写入 `ARK_TRUSTED_PROXIES`，代理须设置/追加
+   `X-Forwarded-For` 并透传 `Host`、`Origin`、`Upgrade` 头；
+   此时不同真实客户端各有独立限速配额。**不要**把公网网段
+   写入可信名单，否则任何人都能伪造 XFF 绕过限速。
+3. **多层代理**：名单须包含每一层代理的来源网段，链中第一个
+   不可信跳被认定为客户端；漏配一层会使该层 IP 成为限速键
+   （多人共享配额，属配置错误而非安全漏洞）。
+
+生产示例（Nginx 在同机，Node 只监听本机）：
+```bash
+NODE_ENV=production PORT=8080 \
+ARK_DB=/var/lib/ark/rooms.db \
+ARK_TRUSTED_PROXIES=127.0.0.1 \
+ARK_ALLOWED_ORIGINS=https://ark.example.com \
+node server/server.js
+```
+```nginx
+location / {
+  proxy_pass http://127.0.0.1:8080;
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  proxy_set_header Host $host;
+  proxy_set_header Origin $http_origin;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+（TLS 在 Nginx 终止，浏览器走 wss；Node 端口不得直接暴露公网，
+否则攻击者可绕过代理直连并伪造来源。）
+测试说明：`tests/coop-review.test.js` 覆盖直连忽略 XFF、`*`
+无效、不可信对端伪造、多跳可信链、伪造前置条目、畸形链回退，
+以及可信代理后两客户端独立创建配额的集成测试。真实公网代理
+链（云 LB 等）未实测。
 - 幂等：去重键 `(playerId, actionId)`，持久化，重启有效；
   瞬时拒绝不占用 actionId。
 - 第二阶段方案见 docs/coop-phase2-design.md（未实现，接口仍 stub）。

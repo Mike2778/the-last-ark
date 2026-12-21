@@ -78,3 +78,60 @@ npm run coop   # http://localhost:8080
   `docs/coop-phase2-design.md`）。
 - 角色只有左右翻转+走路帧，无上下方向独立精灵。
 - CI workflow 仍因 GitHub App 无 workflows 权限未入仓，未伪造。
+
+## Demo 1.2 复审修复（PR #5/#6 修复后复审，未合并）
+- **P0 大厅移动门控**：`server/scene.js` 仅 `room.status==='playing'`
+  允许移动，lobby/paused/closed 一律拒绝且不攒移动时间（拒绝时
+  重置 move 时钟，状态切换时服务器停步+重置）；客户端
+  `coop/scene.js` 非 playing 停止本地预测、吸附权威坐标、状态
+  变化清空按键/摇杆（按住不放的键在松开前保持屏蔽），提示文案
+  区分等待准备/暂停/断线。测试：单人 lobby、双方未准备、仅一人
+  准备时发送 move 坐标不变（集成），lobby/paused/closed 三态
+  单元断言，playing 后移动正常（原用例 2/3）。
+- **P1 重连队列竞态**：`tests/coop-reconnect.test.js` 新增阻塞
+  房间队列用例——旧 socket 提交 action/interact 入队后新 socket
+  reconnect 替换，释放队列后旧操作不结算、不扣资源、不加
+  clicks；同一 actionId 在新 socket 重试只结算一次。原快速连续
+  重连/迟到 close/重复 actionId 用例保留。
+- **P1 移动协议压力**：注入时钟单元测试验证累计位移 ≤
+  SPEED×真实流逝时间（100msg/s 持续 2s）、空闲后 100 条瞬时
+  突发 ≤ 一条消息的攒时上限（MAX_DT 120ms）、异常向量
+  （NaN/Infinity/字符串/null/坐标直写）拒绝、巨大向量归一化、
+  边界与建筑碰撞在重复冲击下成立；真实 socket 高频（10ms×120）
+  与 60 条突发同样断言累计预算。首条被接受的 move 只启动时钟
+  （dt=0），突发无法花未挣到的时间。另修复连接级限速 move 与
+  其他消息共用计数导致 interact 被误杀，改为分开预算。
+- **P1 生产代理限速**：`ARK_TRUSTED_PROXIES` 显式可信代理名单
+  （精确 IP / IPv4 CIDR，无 trust-all，`*` 忽略）；仅直连对端
+  可信时才解析 X-Forwarded-For（右起跳过可信跳，伪造前置条目
+  无效，畸形链回退对端）。直连/反代/多层代理的限速行为、生产
+  示例（Nginx + 环境变量）与测试说明见
+  `docs/coop-architecture.md`。集成测试验证可信代理后两客户端
+  独立创建配额。
+- **P2 客户端断线**：`coop/coop.js` onclose 立即通知场景停预测、
+  清输入、自己头像离线、状态栏与场景提示明确显示断线锁定；
+  重连后以服务器权威位置恢复（浏览器双页面实测）。
+- **测试（真实运行，2026-12-21）**：`npm test` **15/15 文件、
+  156 项全绿**（coop-scene 24、coop-reconnect 11、coop-review 22，
+  其余不变）；冻结 build md5 未变（0.7 `19438a81…`、0.8
+  `c9d7e98e…`、0.9 `58daa6ff…`、1.0 `708255a5…`、1.0.1
+  `27517e3f…`）。
+- **Chrome 双页面（Chrome for Testing 159.0.8154.112 headless，
+  390×844 移动视口模拟，非真机）6/6**：lobby 按住方向键头像
+  不动+锁定提示；双方准备进入 playing；A 移动 B 看到
+  （368→166）；B 断线 A 暂停且输入锁定、B 显示断线状态；
+  B 重连双方恢复 playing；无横向溢出，控制台/页面错误 0。
+  截图本地 `docs/screenshots/demo-1.2-review-0{1,2}-*.png`
+  （PNG 无法经连接器入仓）。
+- **未测试**：Android/iOS 真机、两台真实手机、公网 HTTPS/WSS
+  与真实云代理链。未开始 Demo 1.3，未合并 PR #5/#6。
+
+### 复现步骤
+1. `npm install && npm run coop`，浏览器开 `http://localhost:8080`
+   建房（先不要准备、不要让第二人加入），按住 WASD/方向键或
+   拖摇杆：头像不动，提示「等待双方准备，开始后才能移动」。
+2. 第二个浏览器/无痕窗口加入，双方点准备后按住方向键：头像
+   移动，对方页面同步看到。
+3. 任一页面断网或关掉标签页：另一页面显示暂停且移动锁定；
+   重连上次房间后恢复 playing 与原位置。
+4. 自动化：`npm test`（含上述门控/竞态/压力/代理用例）。

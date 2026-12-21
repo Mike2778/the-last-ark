@@ -12,6 +12,25 @@
   var players = {};       // id -> render state {x,y,tx,ty,dir,moving,online,slot,nickname}
   var keys = {}, joy = { active: false, dx: 0, dy: 0 };
   var lastSent = 0, lastDir = { dx: 0, dy: 0 }, started = false;
+  // P0/P2 (Demo 1.2 review): local prediction + move intents only
+  // while the server says the world is `playing` AND the socket is
+  // connected. Any status change / disconnect clears held input so
+  // a key or joystick held through lobby->playing (or a reconnect)
+  // cannot lurch the avatar; held keys stay blocked until released.
+  var roomStatus = 'lobby', connected = false;
+  var blockedKeys = {}, joyBlocked = false;
+  function canMove() { return connected && roomStatus === 'playing'; }
+  function clearInput() {
+    Object.keys(keys).forEach(function (k) { if (keys[k]) blockedKeys[k] = true; });
+    keys = {};
+    if (joy.active) joyBlocked = true;
+    joy.active = false; joy.dx = 0; joy.dy = 0;
+    lastDir = { dx: 0, dy: 0 };
+    var knob = document.getElementById('joyKnob');
+    if (knob) knob.style.transform = '';
+    var me = myPlayer();
+    if (me) { me.moving = false; me.x = me.tx; me.y = me.ty; } // snap to authority
+  }
   var VIEW_W = 384, VIEW_H = 512;
 
   /* 16x20 pixel sprites. A = orange suit, B = teal/purple suit.
@@ -194,6 +213,7 @@
   }
 
   function inputVector() {
+    if (!canMove()) return { dx: 0, dy: 0 };
     var dx = 0, dy = 0;
     if (keys.ArrowLeft || keys.KeyA) dx -= 1;
     if (keys.ArrowRight || keys.KeyD) dx += 1;
@@ -220,7 +240,10 @@
     var me = myPlayer();
     // input -> intent (15/s) + local prediction
     var v = inputVector();
-    if (me && me.online) {
+    if (me && !canMove()) { // no prediction outside `playing`
+      me.moving = false; me.x = me.tx; me.y = me.ty;
+    }
+    if (me && me.online && canMove()) {
       if (v.dx || v.dy) {
         var step = Map.SPEED * dt / 1000;
         var n = Map.moveWithCollision(me.x, me.y, v.dx * step, v.dy * step);
@@ -265,12 +288,15 @@
       .forEach(function (p) { drawPlayer(p, camX, camY, t); });
     var prompt = document.getElementById('scenePrompt');
     if (prompt) {
-      prompt.textContent = near
-        ? '📍 ' + near.name + ' — 按 E / 点互动'
+      prompt.textContent = !connected ? '🔌 连接已断开 — 重连后恢复服务器位置'
+        : roomStatus === 'lobby' ? '⏳ 等待双方准备，开始后才能移动'
+        : roomStatus === 'paused' ? '⏸️ 已暂停（有人离线），移动已锁定'
+        : roomStatus !== 'playing' ? '⏸️ 当前状态不可移动'
+        : near ? '📍 ' + near.name + ' — 按 E / 点互动'
         : 'WASD / 摇杆移动 · 走到设施旁互动';
     }
     var btn = document.getElementById('interactBtn');
-    if (btn) btn.disabled = !near;
+    if (btn) btn.disabled = !near || !canMove();
   }
 
   function syncPlayers(list) {
@@ -285,6 +311,11 @@
       p.slot = sp.slot; p.nickname = sp.nickname;
       if (sp.id !== (getMyId && getMyId())) p.moving = sp.moving && sp.online;
       if (!sp.online) { p.moving = false; p.x = sp.x; p.y = sp.y; }
+      // Own avatar outside `playing`: authoritative position verbatim,
+      // no prediction drift to reconcile later.
+      if (sp.id === (getMyId && getMyId()) && !canMove()) {
+        p.moving = false; p.x = sp.x; p.y = sp.y;
+      }
     });
     Object.keys(players).forEach(function (id) {
       if (!seen[id]) delete players[id];
@@ -292,6 +323,7 @@
   }
 
   function interact() {
+    if (!canMove()) return;
     var f = nearFacility();
     if (!f || !sendFn) return;
     sendFn({ type: 'interact', facilityId: f.id,
@@ -307,14 +339,18 @@
       ctx = canvas.getContext('2d');
       window.addEventListener('keydown', function (e) {
         if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
-        keys[e.code] = true;
+        if (!blockedKeys[e.code]) keys[e.code] = true; // held-through-clear stays blocked
         if (e.code === 'KeyE') interact();
         if (e.code.indexOf('Arrow') === 0) e.preventDefault();
       });
-      window.addEventListener('keyup', function (e) { keys[e.code] = false; });
+      window.addEventListener('keyup', function (e) {
+        keys[e.code] = false; delete blockedKeys[e.code];
+      });
+      window.addEventListener('blur', clearInput);
       var joyEl = document.getElementById('joystick');
       var knob = document.getElementById('joyKnob');
       function joyMove(e) {
+        if (joyBlocked) return; // held through a clear: wait for release
         var r = joyEl.getBoundingClientRect();
         var dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
         var dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
@@ -328,7 +364,7 @@
       });
       joyEl.addEventListener('pointermove', function (e) { if (joy.active) joyMove(e); });
       function joyEnd() {
-        joy.active = false; joy.dx = 0; joy.dy = 0;
+        joy.active = false; joy.dx = 0; joy.dy = 0; joyBlocked = false;
         knob.style.transform = '';
       }
       joyEl.addEventListener('pointerup', joyEnd);
@@ -336,8 +372,25 @@
       document.getElementById('interactBtn').addEventListener('click', interact);
       requestAnimationFrame(frame);
     },
-    onState: function (state) { if (state) syncPlayers(state.players); },
+    onState: function (state) {
+      if (!state) return;
+      connected = true;
+      if (state.status && state.status !== roomStatus) {
+        roomStatus = state.status;
+        clearInput(); // status change: drop held keys/joystick
+      }
+      syncPlayers(state.players);
+    },
     onPositions: function (list) { syncPlayers(list); },
+    onConnect: function () { connected = true; clearInput(); },
+    onDisconnect: function () {
+      connected = false;
+      clearInput(); // stop prediction, snap to last authority
+      var me = myPlayer();
+      if (me) { me.online = false; me.moving = false; }
+    },
+    clearInput: clearInput,
     _players: function () { return players; }, // test/debug hook
+    _status: function () { return { roomStatus: roomStatus, connected: connected }; },
   };
 })();

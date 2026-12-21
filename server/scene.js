@@ -34,17 +34,30 @@ function applyMove(room, player, msg, now) {
   }
   let { dx, dy } = msg;
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return { ok: false, reason: 'bad-move' };
-  if (room.status === 'paused' || room.status === 'closed') {
+  // P0 lobby gate (Demo 1.2 review): movement is allowed ONLY while
+  // the shared world is playing. lobby (not ready / partner missing),
+  // paused (someone offline) and closed all reject, and the rejected
+  // attempt must not bank movement time: lastMoveAt is reset so the
+  // first accepted move after `playing` starts from a fresh clock
+  // instead of spending time accumulated in the lobby.
+  if (room.status !== 'playing') {
     player.pos.moving = false;
-    return { ok: false, reason: 'world-paused' };
+    player.lastMoveAt = 0;
+    return { ok: false, reason: room.status === 'paused' ? 'world-paused'
+      : room.status === 'closed' ? 'room-closed' : 'not-playing',
+      status: room.status };
   }
   if (player.lastMoveAt && now - player.lastMoveAt < MIN_MOVE_INTERVAL_MS) {
     return { ok: false, reason: 'move-rate-limited' };
   }
   const mag = Math.hypot(dx, dy);
   if (mag > 1) { dx /= mag; dy /= mag; } // diagonal / overspeed clamp
+  // Speed budget is real elapsed time since the last ACCEPTED move,
+  // capped per message. The first accepted move only arms the clock
+  // (dt 0) so a burst can never spend un-earned time; idle time
+  // banks at most MAX_DT_MS of movement.
   const dtMs = player.lastMoveAt
-    ? Math.min(now - player.lastMoveAt, MAX_DT_MS) : 66;
+    ? Math.max(0, Math.min(now - player.lastMoveAt, MAX_DT_MS)) : 0;
   player.lastMoveAt = now;
   if (mag < 0.01) {
     player.pos.moving = false;

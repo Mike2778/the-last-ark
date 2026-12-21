@@ -25,6 +25,7 @@ function connect(firstMessage) {
     var m = JSON.parse(ev.data);
     if (m.type === 'joined') {
       myId = m.playerId;
+      if (window.ArkScene) ArkScene.onConnect(); // input cleared; state follows
       if (m.token) saveIdentity({ code: m.code, playerId: m.playerId, token: m.token });
       $('lobby').hidden = true; $('room').hidden = false;
       $('roomCode').textContent = m.code;
@@ -47,8 +48,13 @@ function connect(firstMessage) {
     }
   };
   ws.onclose = function () {
-    $('status').textContent = '连接已断开，可点“重连上次房间”恢复。';
+    // P2: stop scene prediction + clear held input immediately;
+    // reconnect restores the server-authoritative position.
+    if (window.ArkScene) ArkScene.onDisconnect();
+    $('status').textContent = '🔌 连接已断开（移动已锁定），可点“重连上次房间”恢复。';
+    $('interactMsg').textContent = '🔌 已断线，重连后恢复服务器位置。';
     $('lobby').hidden = false; $('reconnect').hidden = !identity();
+    $('scavenge').disabled = true; $('buildSolar').disabled = true;
   };
 }
 function render() {
