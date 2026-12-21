@@ -18,3 +18,21 @@ footer{display:flex;gap:6px;align-items:center;margin-top:12px}#msg{font-size:12
 .crisis.active{border-color:#e62d4d;background:#3a1020}
 .crisis small{display:block;opacity:.8}
 h2{font-size:15px;margin:14px 0 4px}
+#tabs{grid-template-columns:repeat(3,1fr)}
+.map{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:8px 0}
+.map .cell{min-height:48px;padding:2px;font-size:18px;line-height:1.1;border:2px solid #223;background:#101736;position:relative}
+.map .cell small{display:block;font-size:10px}
+.map .cell.empty{background:#0d1330;border-color:#18204a}
+.map .cell.locked{opacity:.45}
+.map .cell.done{border-color:#2de2e6;background:#173a4d}
+.map .cell.open{border-color:#e6c22d;animation:pulse 1.2s infinite alternate}
+@keyframes pulse{from{box-shadow:0 0 0 0 rgba(230,194,45,.0)}to{box-shadow:0 0 0 3px rgba(230,194,45,.55)}}
+.terrain-desert{background:#4d3a17}.terrain-rad{background:#2d4d17}.terrain-ruin{background:#33334d}
+.terrain-cave{background:#1d1030}.terrain-ark{background:#4d173a}.terrain-wreck{background:#3d2a17}
+.terrain-lab{background:#173a3d}.terrain-hill{background:#274d2d}.terrain-plain{background:#2d3d17}
+.map-note{font-size:12px;opacity:.8;margin:4px 0 10px}
+.crisis-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0}
+.crisis-actions button{font-size:13px;padding:6px}
+.card.story{border-color:#e6c22d}
+.card.victory{border-color:#2de2e6;background:#173a4d}
+@media (max-width:360px){.map .cell{font-size:15px;min-height:44px}}

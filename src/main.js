@@ -1,8 +1,8 @@
 'use strict';
 var C = window.ArkCore;
-var KEY = 'the-last-ark-save-v9', BACKUP_KEY = KEY + '-backup';
-var LEGACY_KEYS = ['the-last-ark-save-v8', 'the-last-ark-save-v7'];
-/* Load: v9 primary -> v9 backup -> legacy v8/v7 (migrated) -> fresh. */
+var KEY = 'the-last-ark-save-v10', BACKUP_KEY = KEY + '-backup';
+var LEGACY_KEYS = ['the-last-ark-save-v9', 'the-last-ark-save-v8', 'the-last-ark-save-v7'];
+/* Load: v10 primary -> v10 backup -> legacy v9/v8/v7 (migrated) -> fresh. */
 var recovered = C.recoverSave(localStorage.getItem(KEY), localStorage.getItem(BACKUP_KEY));
 var state = recovered.state;
 if (recovered.source === 'new') {
@@ -16,7 +16,7 @@ function persist() {
   if (prev && C.parseSave(prev).ok) localStorage.setItem(BACKUP_KEY, prev);
   localStorage.setItem(KEY, C.serialize(state));
 }
-var tab = 'build', last = Date.now(), lastPanelHtml = '';
+var tab = 'build', last = Date.now(), lastPanelHtml = '', lastCrisisHtml = '';
 var $ = function (id) { return document.getElementById(id); };
 function fmt(n) { return Math.floor(n).toLocaleString(); }
 function costText(c) { return Object.keys(c).map(function (k) { return k + ' ' + fmt(c[k]); }).join(' · ') || '免费'; }
@@ -27,12 +27,76 @@ function lockText(a) {
   if (a.reason === 'completed' || a.reason === 'repaired' || a.reason === 'researched') return '已完成';
   if (a.reason === 'cooldown') return '冷却中';
   if (a.reason === 'max-count') return '已建造';
+  if (a.reason === 'won') return '已通关';
   return a.reason;
 }
 function energyCell() {
   var e = C.energyInfo(state);
   return '<div>⚡ 能源<br><b>' + Math.floor(e.stored) + '/' + Math.floor(e.capacity) + '</b><br>' +
     (e.net >= 0 ? '+' + e.net.toFixed(1) + '/s 正常' : e.net.toFixed(1) + '/s ' + (e.stored > 0 ? '耗储能' : '停产!')) + '</div>';
+}
+function crisisHtml() {
+  var crises = C.crisisStatus(state);
+  var html = crises.map(function (c) {
+    return '<div class="crisis ' + c.level + '">' + (c.level === 'active' ? '⚠️ ' : '🔔 ') +
+      c.text + '<small>恢复：' + c.recovery + '</small></div>';
+  }).join('');
+  if (!state.won) {
+    html += '<div class="crisis-actions">' +
+      '<button data-crisis="emergency-harvest">🌾 紧急采收（储能-50→食物+120）</button>' +
+      '<button data-crisis="load-shed">' + (state.loadShed ? '💡 关闭限电模式' : '🔌 开启限电模式') + '</button></div>';
+  }
+  return html;
+}
+/* Pixel map: 8x5 grid from balance zone map{x,y,icon,terrain}.
+   Explored = lit + check, available = pulsing, locked = dim lock. */
+function mapHtml() {
+  var cells = {};
+  C.ZONES.forEach(function (z) { if (z.map) cells[z.map.x + ',' + z.map.y] = z; });
+  var html = '<div class="map" role="img" aria-label="星球像素地图">';
+  for (var y = 0; y < 5; y++) for (var x = 0; x < 8; x++) {
+    var z = cells[x + ',' + y];
+    if (!z) { html += '<div class="cell empty"></div>'; continue; }
+    var a = C.zoneAvailable(state, z.id);
+    var done = state.explored[z.id] > 0;
+    var cls = 'cell terrain-' + (z.map.terrain || 'plain') + (done ? ' done' : a.ok ? ' open' : ' locked');
+    html += '<button class="' + cls + '" data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') +
+      ' title="' + z.name + '">' + z.map.icon + '<small>' + (done ? '✓' : a.ok ? '!' : '🔒') + '</small></button>';
+  }
+  var exploredCount = C.ZONES.filter(function (z) { return state.explored[z.id] > 0; }).length;
+  return html + '</div><p class="map-note">已探索 ' + exploredCount + '/' + C.ZONES.length +
+    ' 个区域 · 点亮的格子是去过的地方，闪烁的可以出发</p>';
+}
+function storyHtml() {
+  var html = '';
+  var available = C.storyAvailable(state);
+  if (available.length) html += '<h2>📡 新通讯 / 待抉择</h2>';
+  available.forEach(function (ch) {
+    html += '<div class="card story"><div><b>' + ch.title + '</b> · ' + ch.speaker +
+      '<small>' + ch.text + '</small></div></div>';
+    ch.choices.forEach(function (choice) {
+      var afford = C.canAfford(state, C.choiceCost(choice));
+      html += '<div class="card"><div>' + choice.label + '</div>' +
+        '<button data-story="' + ch.id + '" data-choice="' + choice.id + '"' +
+        (afford && !state.won ? '' : ' disabled') + '>选择</button></div>';
+    });
+  });
+  var decided = C.STORY.filter(function (ch) { return state.story && state.story[ch.id]; });
+  if (decided.length) {
+    html += '<h2>📖 已做出的抉择</h2>';
+    decided.forEach(function (ch) {
+      var choice = ch.choices.filter(function (x) { return x.id === state.story[ch.id]; })[0];
+      html += '<div class="card"><div>✅ ' + ch.title + '<small>' +
+        (choice ? choice.label : state.story[ch.id]) + '</small></div></div>';
+    });
+  }
+  var logs = C.logsUnlocked(state);
+  html += '<h2>🗂️ 探索日志（' + logs.length + '/' + C.LOGS.length + '）</h2>';
+  if (!logs.length) html += '<div class="card"><div>探索区域后解锁日志，揭示星球秘密。</div></div>';
+  logs.forEach(function (l) {
+    html += '<div class="card"><div>📄 ' + l.title + '<small>' + l.text + '</small></div></div>';
+  });
+  return html;
 }
 function render() {
   var r = C.rates(state);
@@ -41,14 +105,22 @@ function render() {
     '<div>🥫 食物<br><b>' + fmt(state.resources.food) + '</b><br>+' + r.food.toFixed(1) + '/s</div>' +
     '<div>💾 数据<br><b>' + fmt(state.resources.data) + '</b><br>+' + r.data.toFixed(1) + '/s</div>' +
     energyCell();
-  var crises = C.crisisStatus(state);
-  $('crisis').innerHTML = crises.map(function (c) {
-    return '<div class="crisis ' + c.level + '">' + (c.level === 'active' ? '⚠️ ' : '🔔 ') +
-      c.text + '<small>恢复：' + c.recovery + '</small></div>';
-  }).join('');
+  var ch = crisisHtml();
+  if (ch !== lastCrisisHtml) { $('crisis').innerHTML = ch; lastCrisisHtml = ch; }
+  var storyPending = C.storyAvailable(state).length;
   $('stage').textContent = '阶段 ' + C.currentStage(state) + '/5 · 船员 ' + state.crew +
+    (storyPending ? ' · 📡 ' + storyPending + ' 条待抉择通讯（故事页）' : '') +
     (state.lastEvent ? ' · ' + state.lastEvent.text : '');
+  $('scavenge').disabled = !!state.won;
   var html = '';
+  if (state.won) {
+    var mins = Math.floor((state.wonAt || state.playTimeSec) / 60);
+    html += '<div class="card victory"><div>🎉 方舟启航！Demo 1.0 通关' +
+      '<small>用时约 ' + Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分 · 船员 ' + state.crew +
+      ' · 故事抉择 ' + Object.keys(state.story || {}).length + '/' + C.STORY.length +
+      ' · 日志 ' + C.logsUnlocked(state).length + '/' + C.LOGS.length +
+      '<br>通关后为只读观星模式，可重置存档重玩不同路线。</small></div></div>';
+  }
   if (tab === 'build') Object.keys(C.BUILDINGS).forEach(function (id) {
     var b = C.BUILDINGS[id], a = C.buildAvailable(state, id);
     var fault = (state.faults && state.faults[id]) || 0;
@@ -59,14 +131,22 @@ function render() {
       (fault ? '<button data-repair="' + id + '">维修</button>' : '') +
       '<button data-build="' + id + '"' + (a.ok ? '' : ' disabled') + '>建造</button></div>';
   });
-  if (tab === 'explore') C.ZONES.forEach(function (z) {
-    var a = C.zoneAvailable(state, z.id);
-    html += '<div class="card"><div>' + z.name + (state.explored[z.id] ? ' ×' + state.explored[z.id] : '') +
-      '<small>消耗 ' + costText(C.zoneCost(state, z)) + ' · 奖励 ' + costText(z.reward) +
-      (z.repeatable ? ' · 可重复（收益递减）' : '') + '</small></div>' +
-      '<button data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') + '>' +
-      (a.ok ? '探索' : lockText(a)) + '</button></div>';
-  });
+  if (tab === 'explore') {
+    html += mapHtml();
+    C.ZONES.forEach(function (z) {
+      var a = C.zoneAvailable(state, z.id);
+      html += '<div class="card"><div>' + (z.map ? z.map.icon + ' ' : '') + z.name +
+        (state.explored[z.id] ? ' ×' + state.explored[z.id] : '') +
+        '<small>' + (z.desc || '') + '</small>' +
+        '<small>危险 ' + '⚠️'.repeat(z.danger || 0) + (z.danger ? '' : '无') +
+        ' · 路线 ' + (z.route || '-') + ' · 消耗 ' + costText(C.zoneCost(state, z)) +
+        ' · 奖励 ' + costText(z.reward) +
+        (z.repeatable ? ' · 可重复（收益递减）' : '') +
+        (a.ok ? '' : ' · ' + lockText(a)) + '</small></div>' +
+        '<button data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') + '>' +
+        (a.ok ? '探索' : lockText(a)) + '</button></div>';
+    });
+  }
   if (tab === 'quests') {
     var stageNames = ['', '坠毁求生', '建立基地', '恢复通讯', '修复方舟', '启动引擎'];
     var lastStage = 0;
@@ -96,12 +176,12 @@ function render() {
     });
     html += '<div class="card"><div>🚀 方舟引擎<small>四阶段修复完成后，在建造页建造引擎启航</small></div></div>';
   }
-  if (state.won) html += '<div class="card"><div>🎉 方舟启航！Demo 0.9 通关</div></div>';
+  if (tab === 'story') html += storyHtml();
   /* Anti-flicker: only touch the DOM when the panel actually changed. */
   if (html !== lastPanelHtml) { $('panel').innerHTML = html; lastPanelHtml = html; }
 }
 document.addEventListener('click', function (e) {
-  var b = e.target.closest('button'); if (!b) return;
+  var b = e.target.closest('button'); if (!b || b.disabled) return;
   if (b.id === 'scavenge') C.scavenge(state);
   if (b.dataset.tab) { tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); }); }
   if (b.dataset.build) C.build(state, b.dataset.build);
@@ -109,6 +189,14 @@ document.addEventListener('click', function (e) {
   if (b.dataset.zone) { C.explore(state, b.dataset.zone); if (state.lastEvent) $('msg').textContent = state.lastEvent.text; }
   if (b.dataset.tech) C.research(state, b.dataset.tech);
   if (b.dataset.ark) C.repairArk(state, b.dataset.ark);
+  if (b.dataset.story) {
+    var r = C.chooseStory(state, b.dataset.story, b.dataset.choice);
+    $('msg').textContent = r.ok ? '抉择已记录，故事继续…' : '无法选择：' + r.reason;
+  }
+  if (b.dataset.crisis) {
+    var cr = C.crisisAction(state, b.dataset.crisis);
+    $('msg').textContent = cr.ok ? '危机应对已执行' : '无法执行：' + cr.reason;
+  }
   if (b.id === 'save') { persist(); $('msg').textContent = '已存档 ' + new Date().toLocaleTimeString(); }
   if (b.id === 'reset' && confirm('确定重置存档？')) {
     [KEY, BACKUP_KEY].concat(LEGACY_KEYS).forEach(function (k) { localStorage.removeItem(k); });
