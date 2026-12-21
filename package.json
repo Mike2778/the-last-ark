@@ -1,6 +1,6 @@
 {
   "name": "the-last-ark",
-  "version": "1.0.0-dev",
+  "version": "1.0.1-dev",
   "private": true,
   "description": "The Last Ark - pixel sci-fi survival incremental game",
   "scripts": {

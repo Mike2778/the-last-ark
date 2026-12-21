@@ -100,7 +100,12 @@ function simulate(opts) {
       C.build(s, 'engine');
       return { won: s.won, seconds: t, hours: +(t / 3600).toFixed(2), clicks,
         buildings: { ...s.buildings }, tech: Object.keys(s.tech).length,
-        story: Object.keys(s.story).length, crew: s.crew,
+        techList: Object.keys(s.tech), story: Object.keys(s.story).length,
+        storyChoices: { ...s.story }, crew: s.crew,
+        exploredZones: Object.keys(s.explored).length,
+        exploreTotal: Object.values(s.explored).reduce((a, b) => a + b, 0),
+        questsDone: Object.keys(s.questsDone).length,
+        arkStages: Object.keys(s.ark).length,
         stageAt, resources: { ...s.resources } };
     }
     if (s.won) return { won: true, seconds: t, hours: +(t / 3600).toFixed(2), clicks, stageAt };

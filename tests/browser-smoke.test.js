@@ -1,5 +1,5 @@
 'use strict';
-/* Single-file build smoke test: runs build/demo-1.0.html's inline scripts
+/* Single-file build smoke test: runs build/demo-1.0.1.html's inline scripts
    in a Node vm with a minimal DOM/localStorage stub and simulates tab
    clicks, scavenging, exploring and a story choice.
    NOTE: this is NOT a real browser and NOT a real-device test. */
@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 let n = 0; const ok = (name, fn) => { fn(); n++; console.log('ok -', name); };
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'build', 'demo-1.0.html'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'build', 'demo-1.0.1.html'), 'utf8');
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 
 function makeWorld() {
@@ -46,7 +46,7 @@ function makeWorld() {
 ok('single-file build has no external refs and 3 inline scripts', () => {
   assert.ok(!/src="/.test(html) && !html.includes('href="style.css"'));
   assert.equal(scripts.length, 3);
-  assert.ok(html.includes('Demo 1.0'));
+  assert.ok(html.includes('Demo 1.0.1'));
 });
 
 ok('boots, renders build tab, scavenge click gains scrap', () => {
@@ -65,6 +65,11 @@ ok('explore tab renders pixel map; exploring dock works; story tab renders', () 
   assert.ok(w.elements.panel.innerHTML.includes('class="map"'));
   assert.ok(w.elements.panel.innerHTML.includes('已探索 0/10'));
   assert.ok(w.elements.panel.innerHTML.includes('荒漠'));
+  assert.ok(w.elements.panel.innerHTML.includes('data-map-zone="dock"'),
+    'map cells select/inspect, they do not explore directly');
+  w.click({ dataset: { mapZone: 'dock' } });
+  assert.ok(w.elements.panel.innerHTML.includes('已探索 0/10'),
+    'tapping a map cell must not spend resources / explore');
   w.click({ dataset: { zone: 'dock' } });
   assert.ok(w.elements.panel.innerHTML.includes('已探索 1/10'), w.elements.panel.innerHTML.slice(0, 300));
   w.click({ dataset: { tab: 'story' }, classList: { toggle() {} } });
