@@ -16,3 +16,6 @@
 - `build/demo-0.8.html` 单文件版；0.7 基线保留不覆盖
 - 测试扩至 6 文件 37 项，`npm test` 全绿
 - 已知未完成：CI workflow 因 App 权限未能入仓（见 phase1 报告）
+- PR 审查修复：建筑卡片能源显示改用 energyProduction/energyConsumption
+  （buildingEnergyText），新增 building-energy-display 回归测试，
+  build/demo-0.8.html 重新构建同步；测试 7 文件 41 项全绿
