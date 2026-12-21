@@ -37,12 +37,13 @@ function render() {
       '<button data-build="' + id + '"' + (C.canAfford(state, b.cost) ? '' : ' disabled') + '>建造</button></div>';
   });
   if (tab === 'explore') C.ZONES.forEach(function (z) {
-    html += '<div class="card"><div>' + z.name + '<small>消耗食物 ' + z.cost + ' · 奖励 ' + costText(z.reward) + '</small></div>' +
-      '<button data-zone="' + z.id + '"' + (state.explored[z.id] || !C.canAfford(state, z.cost) ? ' disabled' : '') + '>' +
-      (state.explored[z.id] ? '已探索' : '探索') + '</button></div>';
+    var a = C.zoneAvailable(state, z.id);
+    var label = a.ok ? '探索' : (a.reason === 'completed' ? '已探索' : a.reason === 'locked' ? '未解锁' : a.reason === 'cooldown' ? '冷却中' : '资源不足');
+    html += '<div class="card"><div>' + z.name + '<small>消耗 ' + costText(z.cost) + ' · 奖励 ' + costText(z.reward) + '</small></div>' +
+      '<button data-zone="' + z.id + '"' + (a.ok ? '' : ' disabled') + '>' + label + '</button></div>';
   });
   if (tab === 'quests') C.QUESTS.forEach(function (q) {
-    html += '<div class="card"><div>' + (state.questsDone[q.id] ? '✅ ' : '⬜ ') + q.name +
+    html += '<div class="card"><div>' + (state.questsDone[q.id] ? '✅ ' : C.questAvailable(state, q) ? '⬜ ' : '🔒 ') + q.name +
       '<small>奖励 ' + costText(q.reward) + '</small></div></div>';
   });
   if (state.won) html += '<div class="card"><div>🎉 方舟启航！Demo 0.7 通关</div></div>';

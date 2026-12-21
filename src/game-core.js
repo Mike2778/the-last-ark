@@ -11,19 +11,14 @@
   var MIN_SUPPORTED_SAVE = 7;
   var BUILDINGS = BALANCE.buildings;
   var ZONES = BALANCE.zones;
-  var QUESTS = [
-    { id: 'q1', name: '收集 30 废料', check: function (s) { return s.resources.scrap >= 30; }, reward: { food: 10 } },
-    { id: 'q2', name: '建造采矿机',   check: function (s) { return s.buildings.miner >= 1; }, reward: { scrap: 20 } },
-    { id: 'q3', name: '探索反应堆区', check: function (s) { return !!s.explored.reactor; }, reward: { data: 15 } },
-    { id: 'q4', name: '建造方舟引擎（通关）', check: function (s) { return s.buildings.engine >= 1; }, reward: {} }
-  ];
+  var QUESTS = BALANCE.quests;
   function newState(now) {
     var t = (typeof now === 'number') ? now : Date.now();
     return { saveVersion: SAVE_VERSION, version: SAVE_VERSION,
       resources: Object.assign({}, BALANCE.starting.resources),
       energy: { stored: BALANCE.energy.initialStored, capacity: BALANCE.energy.baseCapacity },
       buildings: Object.assign({ solar: 0, miner: 0, farm: 0, lab: 0, engine: 0 }, BALANCE.starting.buildings),
-      explored: {}, questsDone: {}, clicks: 0, startedAt: t, lastTick: t, won: false };
+      explored: {}, exploreCooldownUntil: {}, questsDone: {}, clicks: 0, startedAt: t, lastTick: t, won: false };
   }
   function num(v, dflt) { return (typeof v === 'number' && isFinite(v)) ? v : dflt; }
   function clampNonNeg(v, dflt) { return Math.max(0, num(v, dflt)); }
@@ -47,6 +42,8 @@
     for (var b in BUILDINGS) s.buildings[b] = Math.floor(clampNonNeg(raw.buildings[b], 0));
     if (raw.explored && typeof raw.explored === 'object')
       for (var z in raw.explored) if (raw.explored[z]) s.explored[z] = (typeof raw.explored[z] === 'number') ? Math.floor(raw.explored[z]) : 1;
+    if (raw.exploreCooldownUntil && typeof raw.exploreCooldownUntil === 'object')
+      for (var c in raw.exploreCooldownUntil) s.exploreCooldownUntil[c] = num(raw.exploreCooldownUntil[c], 0);
     if (raw.questsDone && typeof raw.questsDone === 'object')
       for (var q in raw.questsDone) if (raw.questsDone[q]) s.questsDone[q] = true;
     s.clicks = Math.floor(clampNonNeg(raw.clicks, 0));
@@ -112,22 +109,63 @@
     if (id === 'engine') s.won = true;
     return true;
   }
-  function explore(s, zoneId) {
-    var z = ZONES.filter(function (x) { return x.id === zoneId; })[0];
-    if (!z || s.explored[zoneId] || !canAfford(s, z.cost)) return false;
-    pay(s, z.cost); s.explored[zoneId] = (s.explored[zoneId] || 0) + 1;
-    for (var k in z.reward) s.resources[k] += z.reward[k];
+  /* ---- Exploration & quests: data-driven, extensible ----
+     Zone fields: requires[] (zone ids), repeatable, maxCompletions,
+       cooldownSec, events[] (reserved for random-event tables).
+     Quest fields: requires[] (quest ids, chain), condition DSL:
+       {type:'resource'|'building'|'explored'|'clicks', ..., gte} */
+  function zoneById(id) { return ZONES.filter(function (x) { return x.id === id; })[0] || null; }
+  function zoneAvailable(s, zoneId, now) {
+    var z = zoneById(zoneId);
+    if (!z) return { ok: false, reason: 'unknown-zone' };
+    var missing = (z.requires || []).filter(function (r) { return !s.explored[r]; });
+    if (missing.length) return { ok: false, reason: 'locked', missing: missing };
+    var done = s.explored[zoneId] || 0;
+    var max = z.repeatable ? (z.maxCompletions || Infinity) : 1;
+    if (done >= max) return { ok: false, reason: 'completed' };
+    var t = (typeof now === 'number') ? now : Date.now();
+    if (s.exploreCooldownUntil && s.exploreCooldownUntil[zoneId] > t)
+      return { ok: false, reason: 'cooldown', until: s.exploreCooldownUntil[zoneId] };
+    if (!canAfford(s, z.cost)) return { ok: false, reason: 'unaffordable' };
+    return { ok: true, reason: null };
+  }
+  function explore(s, zoneId, now) {
+    var z = zoneById(zoneId);
+    if (!z || !zoneAvailable(s, zoneId, now).ok) return false;
+    pay(s, z.cost);
+    s.explored[zoneId] = (s.explored[zoneId] || 0) + 1;
+    if (z.cooldownSec > 0) {
+      if (!s.exploreCooldownUntil) s.exploreCooldownUntil = {};
+      s.exploreCooldownUntil[zoneId] = ((typeof now === 'number') ? now : Date.now()) + z.cooldownSec * 1000;
+    }
+    for (var k in z.reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + z.reward[k]);
     return true;
   }
+  function checkCondition(s, cond) {
+    if (!cond) return false;
+    var v;
+    if (cond.type === 'resource') v = s.resources[cond.resource] || 0;
+    else if (cond.type === 'building') v = s.buildings[cond.building] || 0;
+    else if (cond.type === 'explored') v = s.explored[cond.zone] || 0;
+    else if (cond.type === 'clicks') v = s.clicks || 0;
+    else return false;
+    return v >= (cond.gte || 0);
+  }
+  function questAvailable(s, q) {
+    return (q.requires || []).every(function (r) { return !!s.questsDone[r]; });
+  }
   function claimQuests(s) {
-    var claimed = [];
-    QUESTS.forEach(function (q) {
-      if (!s.questsDone[q.id] && q.check(s)) {
-        s.questsDone[q.id] = true;
-        for (var k in q.reward) s.resources[k] += q.reward[k];
-        claimed.push(q.id);
-      }
-    });
+    var claimed = [], progressed = true;
+    while (progressed) { // chain: completing q1 may unlock q2 in same pass
+      progressed = false;
+      QUESTS.forEach(function (q) {
+        if (!s.questsDone[q.id] && questAvailable(s, q) && checkCondition(s, q.condition)) {
+          s.questsDone[q.id] = true;
+          for (var k in q.reward) s.resources[k] = Math.max(0, (s.resources[k] || 0) + q.reward[k]);
+          claimed.push(q.id); progressed = true;
+        }
+      });
+    }
     return claimed;
   }
   function serialize(s) { return JSON.stringify(s); }
@@ -161,7 +199,8 @@
   }
   return { SAVE_VERSION: SAVE_VERSION, BALANCE: BALANCE, BUILDINGS: BUILDINGS, ZONES: ZONES, QUESTS: QUESTS,
     newState: newState, energyBalance: energyBalance, energyInfo: energyInfo, rates: rates, tick: tick,
-    canAfford: canAfford, build: build, explore: explore, claimQuests: claimQuests,
+    canAfford: canAfford, build: build, explore: explore, zoneAvailable: zoneAvailable,
+    claimQuests: claimQuests, questAvailable: questAvailable, checkCondition: checkCondition,
     serialize: serialize, deserialize: deserialize, migrateSave: migrateSave,
     parseSave: parseSave, recoverSave: recoverSave, MIN_SUPPORTED_SAVE: MIN_SUPPORTED_SAVE };
 });
