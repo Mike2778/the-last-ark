@@ -96,3 +96,17 @@ NODE_ENV=production PORT=8080 ARK_DB=/var/lib/ark/rooms.db \
 - 限速为单进程内存实现，多实例部署需共享存储限速。
 - CI workflow 仍因 GitHub App 无 workflows 权限未入仓（沿用
   0.8 阶段状态，未伪造）；本地 npm test 已真实运行。
+
+## Demo 1.2 第一阶段追加：重连竞态修复（2026-12-21）
+- 根源：重连在新 socket 上 bind 后，旧 socket 的 close 事件迟到，
+  旧处理无条件把玩家标离线并暂停世界；旧 socket 在关闭完成前
+  还能继续发操作。
+- 修复（server/server.js）：session 增加 superseded 标记，
+  isCurrent() 以 room.conns 当前绑定为准；被替换 socket 的迟到
+  close 不触碰 online/状态，迟到消息返回 superseded，已入队
+  action 在执行前复查绑定、被替换则不结算。
+- 新增 tests/coop-reconnect.test.js 7 项集成测试（真实服务器 +
+  真实 WebSocket 客户端）：双方在线、旧连接迟到关闭不误标离线
+  不暂停、旧连接不能操作、5 次快速连续重连、重复 actionId
+  跨重连只结算一次、真断线暂停、重连恢复。
+- 全量 npm test：14/14 文件、126 项全绿（真实运行）。

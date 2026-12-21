@@ -77,10 +77,23 @@ function createServer(opts) {
       let session = null; // {room, player}
       let msgCount = 0, windowStart = Date.now();
 
+      // A session is current only while this socket is the one bound
+      // to the player. Reconnect replaces the binding BEFORE the old
+      // socket's close event fires; that late close (and any late
+      // message from the replaced socket) must not mark the player
+      // offline or execute operations (Demo 1.2 reconnect race fix).
+      function isCurrent() {
+        return !!session && !session.superseded &&
+          session.room.conns.get(session.player.id) === conn;
+      }
       function bind(room, player) {
         const old = room.conns.get(player.id);
-        if (old && old !== conn) old.close(4000); // one live socket per player
-        session = { room, player };
+        if (old && old !== conn) {
+          if (old.arkSession) old.arkSession.superseded = true;
+          old.close(4000); // one live socket per player
+        }
+        session = { room, player, superseded: false };
+        conn.arkSession = session;
         room.conns.set(player.id, conn);
         player.online = true; player.lastSeen = Date.now();
         refreshStatus(room); broadcast(room);
@@ -124,6 +137,7 @@ function createServer(opts) {
           return;
         }
         if (!session) return send(conn, { type: 'error', error: 'not-in-room' });
+        if (!isCurrent()) return send(conn, { type: 'error', error: 'superseded' });
         const { room, player } = session;
         player.lastSeen = Date.now();
         if (m.type === 'ready') {
@@ -133,6 +147,9 @@ function createServer(opts) {
         }
         if (m.type === 'action') {
           room.enqueue(() => {
+            if (!isCurrent()) { // replaced while queued: never settle
+              return send(conn, { type: 'error', error: 'superseded' });
+            }
             const { result, duplicate } = manager.applyAction(
               room, player, m.actionId, m.action, m.payload);
             send(conn, { type: 'actionResult', actionId: m.actionId, result, duplicate });
@@ -156,8 +173,12 @@ function createServer(opts) {
         liveConns = Math.max(0, liveConns - 1);
         if (!session) return;
         const { room, player } = session;
+        const wasCurrent = isCurrent();
         session = null;
-        if (room.conns.get(player.id) === conn) room.conns.delete(player.id);
+        // Late close of a replaced socket: the player already lives
+        // on a newer connection — do not touch online/status.
+        if (!wasCurrent) return;
+        room.conns.delete(player.id);
         player.online = false; player.lastSeen = Date.now();
         if (room.status !== 'closed' && manager.rooms.has(room.code)) {
           refreshStatus(room); // playing -> paused while anyone offline
