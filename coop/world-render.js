@@ -119,6 +119,96 @@
     ctx.fillStyle = '#fff';
     ctx.fillText(label, arrow.x, arrow.y + 26);
   }
+  /* Demo 1.4-B combat rendering: enemies (3 silhouettes), projectiles,
+     drops, lock box, HP bars. Draws ONLY server-broadcast state. */
+  function drawCombat(ctx, cam, viewW, viewH, world, myId, t, fx) {
+    if (!world) return;
+    function px(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x | 0, y | 0, w, h); }
+    var drops = world.drops || {};
+    Object.keys(drops).forEach(function (id) {
+      var d = drops[id], x = d.x - cam.x, y = d.y - cam.y;
+      if (x < -30 || y < -30 || x > viewW + 30 || y > viewH + 30) return;
+      var c = d.itemType === 'crystal' ? '#57e6d9'
+        : d.itemType === 'ammo' ? '#ffd23e' : '#7ee787';
+      var bob = Math.sin(t / 300 + x) * 2;
+      px(x - 5, y - 5 + bob, 10, 10, c);
+      px(x - 2, y - 2 + bob, 4, 4, '#fff');
+    });
+    var enemies = world.enemies || {};
+    var me = world.players && world.players[myId];
+    Object.keys(enemies).forEach(function (id) {
+      var e = enemies[id], x = e.x - cam.x, y = e.y - cam.y;
+      if (x < -60 || y < -60 || x > viewW + 60 || y > viewH + 60) return;
+      ctx.save();
+      if (e.state === 'dead') ctx.globalAlpha = 0.35;
+      ctx.translate(x, y);
+      ctx.rotate(e.facing || 0);
+      if (e.type === 'predator') {
+        px(-12, -7, 24, 14, '#7a2e8f'); px(6, -5, 10, 10, '#9b3fb5');
+        px(12, -3, 4, 2, '#fff'); px(12, 1, 4, 2, '#fff');
+        px(-16, -2, 5, 4, '#5b2168');
+      } else if (e.type === 'armored') {
+        px(-20, -16, 40, 32, '#5c6068'); px(8, -18, 16, 36, '#8d94a6');
+        px(20, -6, 8, 12, '#c8ccd6'); px(-14, -12, 10, 24, '#454a52');
+      } else { // spore flyer
+        var flap = Math.sin(t / 120 + x) * 4;
+        px(-14, -14 - flap, 12, 6, 'rgba(126,231,135,.7)');
+        px(-14, 8 + flap, 12, 6, 'rgba(126,231,135,.7)');
+        ctx.fillStyle = '#2f9e5f';
+        ctx.beginPath(); ctx.ellipse(0, 0, 13, 11, 0, 0, 7); ctx.fill();
+        px(6, -3, 5, 5, '#d8ffd8');
+      }
+      ctx.restore();
+      if (e.state !== 'dead') {
+        var w = e.type === 'armored' ? 44 : 30;
+        px(x - w / 2, y - 30, w, 5, 'rgba(0,0,0,.6)');
+        px(x - w / 2, y - 30, w * Math.max(0, e.hp / e.maxHp), 5,
+          e.hp / e.maxHp > 0.35 ? '#7ee787' : '#ff6b6b');
+        if (e.state === 'detect' || e.state === 'attack') {
+          ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillStyle = '#ffd23e';
+          ctx.fillText(e.state === 'attack' ? '⚠' : '!', x, y - 36);
+        }
+      }
+      if (me && me.lockEnemyId === id && e.state !== 'dead') {
+        ctx.strokeStyle = '#ff4d4d'; ctx.lineWidth = 2;
+        var r = e.type === 'armored' ? 28 : 20;
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(function (c) {
+          ctx.beginPath();
+          ctx.moveTo(x + c[0] * r, y + c[1] * r - c[1] * 8);
+          ctx.lineTo(x + c[0] * r, y + c[1] * r);
+          ctx.lineTo(x + c[0] * r - c[0] * 8, y + c[1] * r);
+          ctx.stroke();
+        });
+      }
+    });
+    var projs = world.projectiles || {};
+    Object.keys(projs).forEach(function (id) {
+      var pr = projs[id], x = pr.x - cam.x, y = pr.y - cam.y;
+      ctx.fillStyle = '#a7f3a0';
+      ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x, y, 2, 0, 7); ctx.fill();
+    });
+    (fx || []).forEach(function (f) {
+      var age = t - f.at;
+      if (age > 500) return;
+      ctx.globalAlpha = 1 - age / 500;
+      if (f.kind === 'tracer') {
+        ctx.strokeStyle = '#9fe8ff'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(f.x1 - cam.x, f.y1 - cam.y);
+        ctx.lineTo(f.x2 - cam.x, f.y2 - cam.y);
+        ctx.stroke();
+      } else if (f.kind === 'damage') {
+        ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillStyle = f.killed ? '#ffd23e' : '#fff';
+        ctx.fillText('-' + f.damage, f.x - cam.x, f.y - cam.y - 34 - age / 20);
+      }
+      ctx.globalAlpha = 1;
+    });
+  }
   return { cameraFor: cameraFor, teammateArrow: teammateArrow,
-    drawWorld: drawWorld, drawTeammateArrow: drawTeammateArrow };
+    drawWorld: drawWorld, drawTeammateArrow: drawTeammateArrow,
+    drawCombat: drawCombat };
 });

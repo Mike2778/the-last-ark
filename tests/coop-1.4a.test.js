@@ -287,12 +287,14 @@ async function main() {
         assert.strictEqual(m.baseSeq, m.seq - 1);
         for (const k of Object.keys(m.delta)) {
           assert.ok(['tick', 'timeSec', 'players', 'checkpoints',
-            'discovered', 'resourceNodes', 'notice'].includes(k),
+            'discovered', 'resourceNodes', 'notice', 'enemies',
+            'projectiles', 'drops'].includes(k),
             'delta field: ' + k);
         }
-        if (!m.events) { // quiet tick: clock fields only
+        if (!m.events) { // quiet tick: clock + moving entities only
           assert.ok(Object.keys(m.delta).every(
-            (k) => k === 'tick' || k === 'timeSec'),
+            (k) => ['tick', 'timeSec', 'enemies', 'projectiles',
+              'players'].includes(k)),
             'quiet tick re-sent unchanged fields: ' +
               JSON.stringify(m.delta));
         }

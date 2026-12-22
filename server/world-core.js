@@ -7,14 +7,29 @@
    consoles/Boss (1.4-E) are deliberately NOT implemented here.
    Deterministic: clock/RNG are injectable; tick() takes dt. */
 const Map = require('./world-map.js');
+const Balance = require('./world-balance.js');
+const Enemies = require('./enemies.js');
 
 const WORLD_SAVE_VERSION = 1; // independent of legacy saveVersion (§4.7)
 const TICK_HZ = 10;
 const SNAPSHOT_INTERVAL_MS = 15000;
 
 function newPlayerState() {
-  return { hp: 100, maxHp: 100, energy: 100, maxEnergy: 100,
-    checkpointId: 'medical-bay', downed: false };
+  return { hp: Balance.PLAYER_HP, maxHp: Balance.PLAYER_HP,
+    energy: 100, maxEnergy: 100, checkpointId: 'medical-bay',
+    downed: false, dead: false, deadTick: null,
+    weaponId: 'pistol',
+    ammo: { pistol: Balance.WEAPONS.pistol.initialAmmo,
+            rifle: Balance.WEAPONS.rifle.initialAmmo },
+    lockEnemyId: null, lockBlockedSinceTick: null,
+    lastShotTick: 0, lastShotAtSec: -99, lastSwitchAtSec: -99,
+    lastShotSeq: 0, shotRecords: [] };
+}
+function rngNext(world) {
+  // Deterministic LCG; state lives in the snapshot (plan §4.1).
+  world.rngState = (Math.imul(world.rngState || 123456789, 1103515245) +
+    12345) >>> 0;
+  return world.rngState / 4294967296;
 }
 function newWorld() {
   const nodes = {};
@@ -27,6 +42,10 @@ function newWorld() {
     checkpoints: { 'medical-bay': true }, // activated checkpoint ids
     discovered: {},            // pointId -> {by, tick} shared markers
     resourceNodes: nodes,      // placeholder state (gathering = 1.4-D)
+    enemies: {}, projectiles: {}, drops: {},
+    enemiesSpawned: false, spawnState: {},
+    nextEnemySeq: 1, nextProjectileSeq: 1, nextDropSeq: 1,
+    rngState: 123456789,
     snapshotSeq: 0,
     eventSeq: 0,               // last allocated persistent-event seq
     lastAppliedEventSeq: 0,    // snapshot recovery boundary (§4.2)
@@ -71,9 +90,167 @@ function loadWorld(saved) {
       s.energy = Math.max(0, Math.min(s.maxEnergy, p.energy));
     }
     if (Map.pointById(p.checkpointId)) s.checkpointId = p.checkpointId;
+    // 1.4-B combat fields: field-by-field migration (plan §4.3).
+    // Old saves get defaults; valid new values are preserved;
+    // one corrupt field falls back alone.
+    if (p.weaponId === 'pistol' || p.weaponId === 'rifle') {
+      s.weaponId = p.weaponId;
+    }
+    if (p.ammo && typeof p.ammo === 'object') {
+      for (const wid of ['pistol', 'rifle']) {
+        const v = p.ammo[wid];
+        if (Number.isFinite(v)) {
+          s.ammo[wid] = Math.max(0, Math.min(
+            Balance.WEAPONS[wid].maxAmmo, Math.floor(v)));
+        }
+      }
+    }
+    s.dead = p.dead === true || s.hp <= 0;
+    if (s.dead) {
+      s.hp = 0;
+      s.deadTick = Number.isInteger(p.deadTick) && p.deadTick >= 0
+        ? p.deadTick : w.tick;
+    } else s.deadTick = null;
+    if (typeof p.lockEnemyId === 'string') s.lockEnemyId = p.lockEnemyId;
+    if (Number.isInteger(p.lastShotTick) && p.lastShotTick >= 0) {
+      s.lastShotTick = p.lastShotTick;
+    }
+    if (Number.isFinite(p.lastShotAtSec)) s.lastShotAtSec = p.lastShotAtSec;
+    if (Number.isFinite(p.lastSwitchAtSec)) {
+      s.lastSwitchAtSec = p.lastSwitchAtSec;
+    }
+    if (Number.isInteger(p.lastShotSeq) && p.lastShotSeq >= 0) {
+      s.lastShotSeq = p.lastShotSeq;
+    }
+    if (Array.isArray(p.shotRecords)) {
+      s.shotRecords = p.shotRecords.filter((r) => r &&
+        Number.isInteger(r.shotSeq) && r.shotSeq > 0 &&
+        typeof r.weaponId === 'string')
+        .slice(-Balance.SHOT_RECORD_KEEP);
+    }
     w.players[pid] = s;
   }
+  // Entities: validate per entity; a bad entity is dropped alone,
+  // never a whole-world reset (plan §4.3).
+  const cleanEntity = (e, fields) => e && typeof e === 'object' &&
+    fields.every((f) => Number.isFinite(e[f]));
+  if (saved.enemies && typeof saved.enemies === 'object') {
+    for (const [id, e] of Object.entries(saved.enemies)) {
+      if (cleanEntity(e, ['x', 'y', 'hp']) && Balance.ENEMIES[e.type]) {
+        w.enemies[id] = Object.assign(
+          Enemies.createEnemy(id, { type: e.type, x: e.x, y: e.y,
+            id: e.spawnId || 'restored' }, w.tick), e, { id });
+      }
+    }
+  }
+  if (saved.projectiles && typeof saved.projectiles === 'object') {
+    for (const [id, pr] of Object.entries(saved.projectiles)) {
+      if (cleanEntity(pr, ['x', 'y', 'vx', 'vy'])) {
+        w.projectiles[id] = Object.assign({ id }, pr);
+      }
+    }
+  }
+  if (saved.drops && typeof saved.drops === 'object') {
+    for (const [id, d] of Object.entries(saved.drops)) {
+      if (cleanEntity(d, ['x', 'y']) && typeof d.itemType === 'string') {
+        w.drops[id] = Object.assign({ id }, d);
+      }
+    }
+  }
+  w.enemiesSpawned = saved.enemiesSpawned === true ||
+    Object.keys(w.enemies).length > 0;
+  if (saved.spawnState && typeof saved.spawnState === 'object') {
+    w.spawnState = JSON.parse(JSON.stringify(saved.spawnState));
+  }
+  for (const k of ['nextEnemySeq', 'nextProjectileSeq', 'nextDropSeq']) {
+    if (Number.isInteger(saved[k]) && saved[k] > 0) w[k] = saved[k];
+  }
+  if (Number.isFinite(saved.rngState)) w.rngState = saved.rngState >>> 0;
+  for (const pid of Object.keys(w.players)) {
+    const lock = w.players[pid].lockEnemyId;
+    if (lock && (!w.enemies[lock] || w.enemies[lock].state === 'dead')) {
+      w.players[pid].lockEnemyId = null;
+    }
+  }
   return w;
+}
+function spawnEnemyAt(world, spawn) {
+  const id = 'enemy-' + (world.nextEnemySeq++);
+  const e = Enemies.createEnemy(id, spawn, world.tick);
+  world.enemies[id] = e;
+  world.spawnState[spawn.id] = { enemyId: id, respawnTick: null };
+  return e;
+}
+function ensureEnemies(world, positions) {
+  if (!world.enemiesSpawned) {
+    world.enemiesSpawned = true;
+    for (const spawn of Map.ENEMY_SPAWNS) {
+      if (Object.keys(world.enemies).length >= Balance.MAX_ENEMIES) break;
+      spawnEnemyAt(world, spawn);
+    }
+    return;
+  }
+  // Respawn: 60s after death, only with no player in aggro range.
+  const alive = Object.values(world.enemies)
+    .filter((e) => e.state !== 'dead').length;
+  if (alive >= Balance.MAX_ENEMIES) return;
+  for (const spawn of Map.ENEMY_SPAWNS) {
+    const st = world.spawnState[spawn.id];
+    if (!st || st.enemyId || !st.respawnTick ||
+        world.tick < st.respawnTick) continue;
+    const near = (positions || []).some((p) => Math.hypot(
+      p.x - spawn.x, p.y - spawn.y) <= Balance.ENEMIES[spawn.type].aggroRange);
+    if (!near) spawnEnemyAt(world, spawn);
+  }
+}
+/* Player damage/death settlement (plan §6.1): HP to zero enters
+   dead exactly once; no HP=1 lock, no revive in 1.4-B. */
+function damagePlayer(world, playerId, amount, sourceEnemyId, events) {
+  const p = world.players[playerId];
+  if (!p || p.dead || p.hp <= 0) return false;
+  p.hp = Math.max(0, p.hp - amount);
+  events.push({ type: 'playerHurt', playerId, damage: amount,
+    hp: p.hp, sourceEnemyId: sourceEnemyId || null });
+  if (p.hp <= 0) {
+    p.dead = true; p.deadTick = world.tick; p.lockEnemyId = null;
+    for (const e of Object.values(world.enemies)) {
+      if (e.targetId === playerId) {
+        e.targetId = null;
+        if (e.state !== 'dead') Enemies.setState(e, 'return', world.tick);
+      }
+    }
+    events.push({ eventSeq: ++world.eventSeq, type: 'playerDead',
+      playerId, deadTick: p.deadTick, checkpointId: p.checkpointId,
+      sourceEnemyId: sourceEnemyId || null });
+  }
+  return true;
+}
+function stepProjectiles(world, positions, dt, events) {
+  for (const pr of Object.values(world.projectiles)) {
+    pr.x += pr.vx * dt; pr.y += pr.vy * dt;
+    let dead = world.tick - pr.bornTick >= pr.ttlTicks;
+    if (!dead && Map.collides(pr.x, pr.y, 2)) dead = true; // trees block
+    if (!dead) {
+      for (const p of positions || []) {
+        const wp = world.players[p.id];
+        if (!wp || wp.dead || p.online === false) continue;
+        if (Math.hypot(p.x - pr.x, p.y - pr.y) <=
+            Map.PLAYER_RADIUS + Balance.ENEMIES.spore.projectileRadius) {
+          damagePlayer(world, p.id, pr.damage, pr.ownerId, events);
+          dead = true; break;
+        }
+      }
+    }
+    if (dead) delete world.projectiles[pr.id];
+  }
+}
+function cleanupCorpses(world) {
+  for (const e of Object.values(world.enemies)) {
+    if (e.state === 'dead' && e.deadTick != null &&
+        world.tick - e.deadTick >= Balance.CORPSE_SEC * 10) {
+      delete world.enemies[e.id];
+    }
+  }
 }
 function ensurePlayer(world, playerId) {
   if (!world.players[playerId]) world.players[playerId] = newPlayerState();
@@ -89,6 +266,30 @@ function tick(world, dtSec, positions) {
   world.tick++;
   world.timeSec += dt;
   const events = [];
+  const posSnapshot = JSON.parse(JSON.stringify(positions || []));
+  for (const p of posSnapshot) ensurePlayer(world, p.id);
+  ensureEnemies(world, posSnapshot);
+  events.push(...Enemies.stepEnemies({
+    world, positions: posSnapshot, dt, rng: () => rngNext(world),
+    onPlayerDamage: (pid, amount, enemy) =>
+      damagePlayer(world, pid, amount, enemy.id, events),
+    onProjectile: (enemy, target) => {
+      if (Object.keys(world.projectiles).length >=
+          Balance.MAX_PROJECTILES) return;
+      const b = Balance.ENEMIES.spore;
+      const ang = Math.atan2(target.y - enemy.y, target.x - enemy.x);
+      const id = 'proj-' + (world.nextProjectileSeq++);
+      world.projectiles[id] = { id, x: enemy.x, y: enemy.y,
+        vx: Math.cos(ang) * b.projectileSpeed,
+        vy: Math.sin(ang) * b.projectileSpeed, damage: b.damage,
+        ownerId: enemy.id, bornTick: world.tick,
+        ttlTicks: Math.round(b.projectileTtlSec * 10) };
+    },
+  }));
+  stepProjectiles(world, posSnapshot, dt, events);
+  cleanupCorpses(world);
+  try { require('./combat.js').refreshLocks(world, posSnapshot); }
+  catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; }
   for (const p of positions || []) {
     if (!p.online) continue;
     ensurePlayer(world, p.id);
@@ -127,11 +328,31 @@ function snapshot(world) {
    on join/reconnect, client resync, or phase switch (§4.2); the
    per-tick broadcast is the field delta below. */
 function publicWorld(world) {
+  const players = {};
+  for (const [id, p] of Object.entries(world.players)) {
+    const copy = Object.assign({}, p);
+    delete copy.shotRecords; // private idempotency records
+    players[id] = copy;
+  }
+  const roundEntities = (obj) => {
+    const out = {};
+    for (const [id, e] of Object.entries(obj || {})) {
+      out[id] = Object.assign({}, e,
+        { x: Math.round(e.x), y: Math.round(e.y) });
+      if (Number.isFinite(e.facing)) {
+        out[id].facing = Math.round(e.facing * 1000) / 1000;
+      }
+    }
+    return out;
+  };
   return JSON.parse(JSON.stringify({
     worldSaveVersion: world.worldSaveVersion, mapId: world.mapId,
     tick: world.tick, timeSec: Math.floor(world.timeSec),
-    players: world.players, checkpoints: world.checkpoints,
+    players, checkpoints: world.checkpoints,
     discovered: world.discovered, resourceNodes: world.resourceNodes,
+    enemies: roundEntities(world.enemies),
+    projectiles: roundEntities(world.projectiles),
+    drops: roundEntities(world.drops),
     notice: world.notice,
   }));
 }
@@ -188,4 +409,5 @@ function applyWorldDelta(base, delta, removed) {
 }
 module.exports = { WORLD_SAVE_VERSION, TICK_HZ, SNAPSHOT_INTERVAL_MS,
   newWorld, loadWorld, ensurePlayer, tick, snapshot, publicWorld,
-  diffWorld, applyWorldDelta };
+  diffWorld, applyWorldDelta, damagePlayer, rngNext, ensureEnemies,
+  newPlayerState };

@@ -24,3 +24,10 @@ position:absolute;left:30px;top:30px;pointer-events:none}
 #interactBtn{width:104px;height:104px;border-radius:50%;flex:none;
 font-size:18px;background:#b34a12}
 #interactMsg{text-align:center;color:#9fe8ff;min-height:22px}
+
+#combatHud{text-align:center;color:#ffd23e;min-height:22px;margin:4px 0;font-weight:bold}
+#combatBtns{display:grid;grid-template-columns:64px 64px;gap:8px}
+#combatBtns button{width:64px;height:64px;min-height:48px;border-radius:50%;
+font-size:13px;margin:0;padding:4px}
+#fireBtn{background:#b3122e;font-size:16px}
+#interactBtn{width:64px;height:64px;font-size:13px}

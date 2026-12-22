@@ -1,5 +1,38 @@
 # 版本记录
 
+## Demo 1.4-B 敌人与战斗系统 — 2026-12-22（demo-1.4-b，PR #10，未合并）
+- 三种敌人服务器 AI（掠食虫/装甲兽正面减伤/孢子飞行体越树
+  弹丸阻挡）、能量手枪+脉冲步枪、服务器自动瞄准/切目标/
+  切武器、死亡 dead 状态服务器强制、掉落只生成不拾取
+- shotSeq 严格连续幂等；事件日志双后端（SQLite checksum +
+  JSON crc/fsync）先落日志后确认；日志损坏 room.safePaused
+  安全暂停与人工恢复；10Hz tick 只入房间串行队列
+- 客户端敌人/弹丸/掉落/锁定/血条渲染，开火/切目标/切武器
+  触控按钮与 HP/弹药 HUD；worldSaveVersion 保持 1
+- 独立代码复审修复：P0 世界状态缺失/无效全入口安全拒绝
+  （45aea8a/5035500）；P1-1 JSON 截断 rename 后父目录 fsync、
+  失败抛错（e92c1ab）；P1-2 SQLite 仅模块明确不可用才回退
+  JSON、初始化失败显式报错不分裂（f3a2030）
+- 第二次复审修复：P0 entryGate 校验 hp 有限/dead 布尔、
+  不完整玩家对象不读作存活（ae83ad2）；P1 applyAction 同过
+  死亡门、拒绝零副作用不消耗 actionId（cb2610b）；P1 tick
+  关键事件 appendEvents 整批原子提交（SQLite 事务/JSON
+  tmp+rename），第二条失败无部分事件、重启不重放（3868ebf）
+- 第三次复审修复：P1-1 JSON rename 后目录 fsync 失败先恢复
+  旧日志并校验才报 committed=false，恢复不可校验报
+  LOG_COMMIT_UNCONFIRMED/committed=true，rooms 保留世界并
+  safe-pause（f66405b）；P1-2 重复事件完整 payload 比较，
+  同 seq/type 或 shot 冲突 payload 不同报 LOG_CORRUPT，
+  冲突批次不部分写入（b766285）
+- 第四次复审修复：P1 writeAllAtomic 恢复旧日志时父目录
+  fsync 必须成功才报 committed=false；恢复后目录 fsync 失败
+  即使可见内容正确也报 LOG_COMMIT_UNCONFIRMED/committed=true，
+  rooms 保留世界并 safe-pause；双次目录 fsync 失败注入 +
+  tick/重启一致性测试
+- 测试 npm test 19 文件 235 项全绿；双窗口 14/14（390×844
+  模拟，非真机）；真双手机/HTTPS-WSS 未测。详见
+  docs/demo-1.4b-report.md
+
 ## Demo 1.4-A PR #9 第二次复审修复 — 2026-12-21（demo-1.4-a，未合并）
 - P2 客户端增量处理顺序（coop/coop.js）：m.seq <= worldSeq
   的重复/过期增量先行直接忽略，不请求 resync、不改缓存；

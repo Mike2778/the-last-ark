@@ -102,14 +102,32 @@ function connect(firstMessage) {
         worldCache = applyWorldDelta(worldCache, m.delta, m.removed);
         worldSeq = m.seq;
       } else return;
-      if (window.ArkScene) ArkScene.onWorld(worldCache);
+      if (window.ArkScene) ArkScene.onWorld(worldCache, m.events);
       if (worldCache && worldCache.notice) {
         $('worldMsg').textContent = '🌲 ' + worldCache.notice;
       }
       (m.events || []).forEach(function (e) {
         if (e.type === 'discovered') $('interactMsg').textContent = '🗺️ 发现新标记';
         if (e.type === 'checkpoint') $('interactMsg').textContent = '✚ 检查点已激活';
+        if (e.type === 'playerDead') {
+          $('interactMsg').textContent = e.playerId === myId
+            ? '💀 你已倒下（等待救援系统）' : '💀 队友已倒下';
+        }
+        if (e.type === 'shot' && e.killed) {
+          $('interactMsg').textContent = '🎯 击杀敌人，掉落已生成';
+        }
       });
+      renderCombatHud();
+    } else if (m.type === 'fireResult') {
+      if (window.ArkCombatInput) ArkCombatInput.onFireResult(m.result);
+      if (!m.result.ok && m.result.reason !== 'cooldown') {
+        $('interactMsg').textContent = '🔫 ' + m.result.reason;
+      }
+      renderCombatHud();
+    } else if (m.type === 'switchTargetResult' ||
+        m.type === 'switchWeaponResult') {
+      if (!m.result.ok) $('interactMsg').textContent = '🎯 ' + m.result.reason;
+      renderCombatHud();
     } else if (m.type === 'positions') {
       if (window.ArkScene) ArkScene.onPositions(m.players);
     } else if (m.type === 'interactResult') {
@@ -182,7 +200,9 @@ function fillFaults(s, playing) {
 function render() {
   var s = roomState; if (!s) return;
   var labels = { lobby: '等待双方准备…', playing: '▶️ 合作进行中', paused: '⏸️ 已暂停（有人离线）' };
-  $('status').textContent = labels[s.status] || s.status;
+  $('status').textContent = s.safePaused
+    ? '⛔ 事件日志损坏，房间安全暂停（等待人工恢复）'
+    : labels[s.status] || s.status;
   $('players').innerHTML = s.players.map(function (p) {
     return '<li>' + (p.id === myId ? '👤 ' : '🧑‍🚀 ') + p.nickname +
       ' <span class="' + (p.online ? 'on' : 'off') + '">' +
@@ -214,6 +234,23 @@ function render() {
   if (s.game.lastEvent) {
     $('worldMsg').textContent = '🧭 ' + s.game.lastEvent.text;
   }
+}
+function renderCombatHud() {
+  var hud = $('combatHud');
+  if (!hud) return;
+  var me = worldCache && worldCache.players && worldCache.players[myId];
+  if (!me) { hud.textContent = ''; return; }
+  var balance = window.ArkWorldBalance;
+  var weapon = balance && balance.WEAPONS[me.weaponId];
+  var lock = me.lockEnemyId && worldCache.enemies
+    ? worldCache.enemies[me.lockEnemyId] : null;
+  hud.textContent = '❤️ ' + Math.ceil(me.hp) + '/' + me.maxHp +
+    (me.dead ? ' 💀已倒下' : '') + ' · ' +
+    (weapon ? weapon.name : me.weaponId) + ' 弹药 ' +
+    (me.ammo ? me.ammo[me.weaponId] : '-') +
+    (lock ? ' · 🎯锁定 ' + lock.hp + 'HP' : ' · 无锁定');
+  var fire = $('fireBtn');
+  if (fire) fire.disabled = !!me.dead;
 }
 function sendCurrent(obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -260,3 +297,13 @@ if (window.ArkScene) ArkScene.init({
   send: function (obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); },
   getMyId: function () { return myId; },
 });
+if (window.ArkCombatInput) ArkCombatInput.init({
+  send: function (obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); },
+  getWorld: function () { return worldCache; },
+  getMyId: function () { return myId; },
+});
+window.ArkCoop = {
+  getWorld: function () { return worldCache; },
+  getMyId: function () { return myId; },
+  getState: function () { return roomState; },
+};

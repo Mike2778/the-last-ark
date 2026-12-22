@@ -7,6 +7,7 @@
    is separate from the economy state (resources/tech/buildings),
    which still only changes through RoomManager.applyAction. */
 const Map = require('./world-map.js'); // 1.4-A forest (base preserved SW)
+const Combat = require('./combat.js');
 
 const MIN_MOVE_INTERVAL_MS = 20;  // >50 move msgs/s is abuse
 const MAX_DT_MS = 120;            // one message moves at most this far
@@ -28,6 +29,12 @@ function cleanPos(pos, slot) {
    Returns {ok, reason?, pos}. Mutates player.pos on success. */
 function applyMove(room, player, msg, now) {
   now = now || Date.now();
+  // 1.4-B entry gate (plan §6.1/§6.3): safePaused first, then
+  // authoritative dead from room.world.players[player.id] — never
+  // player.dead. Rejection has zero side effects (pos/budget intact),
+  // so forged move messages from a dead player cannot move them.
+  const gate = Combat.entryGate(room, player && player.id);
+  if (gate) return { ok: false, reason: gate };
   if (!msg || typeof msg !== 'object') return { ok: false, reason: 'bad-move' };
   if ('x' in msg || 'y' in msg || 'pos' in msg) {
     return { ok: false, reason: 'client-position-rejected' };
@@ -82,6 +89,8 @@ function stopPlayer(player) {
      idempotency + both-online + economy validation all apply.
    - warehouse/lab/miner/ark: read-only shared-state snapshots. */
 function applyInteract(manager, room, player, msg) {
+  const gate = Combat.entryGate(room, player && player.id);
+  if (gate) return { ok: false, reason: gate };
   const facilityId = String((msg && msg.facilityId) || '');
   const f = Map.facilityById(facilityId);
   if (!f) return { ok: false, reason: 'unknown-facility' };
