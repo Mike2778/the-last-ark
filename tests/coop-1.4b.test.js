@@ -321,6 +321,67 @@ async function main() {
     store.close();
     ok('P1-1 truncate: rename+dir fsync, injected failures throw, original kept');
   }
+  {
+    // P1-2: only a clearly unavailable node:sqlite module falls
+    // back to JSON; corruption/permission/init errors surface and
+    // must not silently create a split JSON backend.
+    const unavailable = [
+      Object.assign(new Error("Cannot find module 'node:sqlite'"),
+        { code: 'MODULE_NOT_FOUND' }),
+      Object.assign(new Error('No such built-in module: node:sqlite'),
+        { code: 'ERR_UNKNOWN_BUILTIN_MODULE' }),
+    ];
+    for (const err of unavailable) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+      const store = openStore(path.join(dir, 'rooms.db'),
+        { _loadSqlite: () => { throw err; } });
+      assert.strictEqual(store.kind, 'json-fallback', err.code);
+      store.close();
+    }
+    const dirMissingApi = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const missingApi = openStore(path.join(dirMissingApi, 'rooms.db'),
+      { _loadSqlite: () => ({}) });
+    assert.strictEqual(missingApi.kind, 'json-fallback',
+      'missing DatabaseSync is module-unavailable');
+    missingApi.close();
+
+    const initFailures = [
+      () => ({ DatabaseSync: class {
+        constructor() {
+          throw Object.assign(new Error('unable to open database file'),
+            { code: 'SQLITE_CANTOPEN' });
+        }
+      } }),
+      () => ({ DatabaseSync: class {
+        constructor() {
+          throw Object.assign(new Error('permission denied'),
+            { code: 'EACCES' });
+        }
+      } }),
+      () => { throw new Error('unexpected loader failure'); },
+      () => { throw Object.assign(new Error("Cannot find module 'other'"),
+        { code: 'MODULE_NOT_FOUND' }); },
+    ];
+    for (const load of initFailures) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+      const dbPath = path.join(dir, 'rooms.db');
+      assert.throws(() => openStore(dbPath, { _loadSqlite: load }),
+        (e) => e.code === 'SQLITE_INIT_FAILED');
+      assert.strictEqual(fs.existsSync(path.join(dir, 'rooms.json')), false,
+        'no split JSON rooms file');
+      assert.strictEqual(fs.existsSync(path.join(dir, 'rooms-events')), false,
+        'no split JSON events dir');
+    }
+    // Real corrupt database file: explicit failure, no JSON split.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const dbPath = path.join(dir, 'rooms.db');
+    fs.writeFileSync(dbPath, 'this is not a sqlite database'.repeat(20));
+    assert.throws(() => openStore(dbPath),
+      (e) => e.code === 'SQLITE_INIT_FAILED');
+    assert.strictEqual(fs.existsSync(path.join(dir, 'rooms.json')), false);
+    assert.strictEqual(fs.existsSync(path.join(dir, 'rooms-events')), false);
+    ok('P1-2 openStore: module-unavailable falls back, init failures surface');
+  }
   function playingRoom(store) {
     const manager = new RoomManager(store);
     const { room, player } = manager.createRoom('Alice');

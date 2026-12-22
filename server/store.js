@@ -27,26 +27,39 @@ function validateSequence(events,boundary,checkBoundary=true){
     return{failureType:'seq-gap',corruptEventSeq:after[0].eventSeq,snapshotBoundary:boundary};}
   return null;}
 
-function openSqlite(dbPath){
-  const {DatabaseSync}=require('node:sqlite');
+function sqliteModuleUnavailable(e){
+  if(!e)return false;
+  if(e.code==='ERR_UNKNOWN_BUILTIN_MODULE')return true;
+  return (e.code==='MODULE_NOT_FOUND'||e.code==='ERR_MODULE_NOT_FOUND')&&
+    /node:sqlite/.test(String(e.message||''));}
+function openSqlite(dbPath,loadSqlite){
+  const load=loadSqlite||(()=>require('node:sqlite'));
+  const sqlite=load();
+  const DatabaseSync=sqlite&&sqlite.DatabaseSync;
+  if(typeof DatabaseSync!=='function'){
+    throw Object.assign(new Error('node:sqlite DatabaseSync unavailable'),
+      {code:'ERR_UNKNOWN_BUILTIN_MODULE'});}
   fs.mkdirSync(path.dirname(path.resolve(dbPath)),{recursive:true});
-  const db=new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS rooms ('+
-    'code TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);'+
-    'CREATE TABLE IF NOT EXISTS room_events ('+
-    'code TEXT NOT NULL, event_seq INTEGER NOT NULL, player_id TEXT,'+
-    'shot_seq INTEGER, payload TEXT NOT NULL, checksum TEXT NOT NULL,'+
-    'PRIMARY KEY (code, event_seq), UNIQUE (code, player_id, shot_seq))');
-  const up=db.prepare('INSERT INTO rooms(code,data,updated_at) VALUES(?,?,?) '+
-    'ON CONFLICT(code) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at');
-  const del=db.prepare('DELETE FROM rooms WHERE code=?');
-  const delEvents=db.prepare('DELETE FROM room_events WHERE code=?');
-  const all=db.prepare('SELECT code,data FROM rooms');
-  const ins=db.prepare('INSERT INTO room_events(code,event_seq,player_id,shot_seq,payload,checksum) VALUES(?,?,?,?,?,?)');
-  const bySeq=db.prepare('SELECT * FROM room_events WHERE code=? AND event_seq=?');
-  const byShot=db.prepare('SELECT * FROM room_events WHERE code=? AND player_id=? AND shot_seq=?');
-  const allEvents=db.prepare('SELECT * FROM room_events WHERE code=? ORDER BY event_seq ASC');
-  const trunc=db.prepare('DELETE FROM room_events WHERE code=? AND event_seq<=?');
+  let db,up,del,delEvents,all,ins,bySeq,byShot,allEvents,trunc;
+  try{
+    db=new DatabaseSync(dbPath);
+    db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS rooms ('+
+      'code TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);'+
+      'CREATE TABLE IF NOT EXISTS room_events ('+
+      'code TEXT NOT NULL, event_seq INTEGER NOT NULL, player_id TEXT,'+
+      'shot_seq INTEGER, payload TEXT NOT NULL, checksum TEXT NOT NULL,'+
+      'PRIMARY KEY (code, event_seq), UNIQUE (code, player_id, shot_seq))');
+    up=db.prepare('INSERT INTO rooms(code,data,updated_at) VALUES(?,?,?) '+
+      'ON CONFLICT(code) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at');
+    del=db.prepare('DELETE FROM rooms WHERE code=?');
+    delEvents=db.prepare('DELETE FROM room_events WHERE code=?');
+    all=db.prepare('SELECT code,data FROM rooms');
+    ins=db.prepare('INSERT INTO room_events(code,event_seq,player_id,shot_seq,payload,checksum) VALUES(?,?,?,?,?,?)');
+    bySeq=db.prepare('SELECT * FROM room_events WHERE code=? AND event_seq=?');
+    byShot=db.prepare('SELECT * FROM room_events WHERE code=? AND player_id=? AND shot_seq=?');
+    allEvents=db.prepare('SELECT * FROM room_events WHERE code=? ORDER BY event_seq ASC');
+    trunc=db.prepare('DELETE FROM room_events WHERE code=? AND event_seq<=?');
+  }catch(e){try{if(db)db.close();}catch(err){}throw e;}
   function rowToEvent(row,boundary){
     if(eventChecksum(row.code,row.event_seq,row.player_id,row.shot_seq,row.payload)!==row.checksum){
       throw new LogCorruptError({failureType:'checksum',corruptEventSeq:row.event_seq,snapshotBoundary:boundary});}
@@ -167,5 +180,16 @@ function openJson(dbPath){
 
 function openStore(dbPath,opts){
   if(opts&&opts.forceJson)return openJson(dbPath);
-  try{return openSqlite(dbPath);}catch(e){return openJson(dbPath);}}
-module.exports={openStore,LogCorruptError,eventChecksum,lineCrc};
+  try{return openSqlite(dbPath,opts&&opts._loadSqlite);}
+  catch(e){
+    // Only a clearly unavailable node:sqlite module may fall back.
+    // Corruption, permission and other init failures must surface:
+    // silently starting JSON could split room/event data.
+    if(sqliteModuleUnavailable(e)){
+      console.error('node:sqlite unavailable, using JSON store fallback:',e.message);
+      return openJson(dbPath);}
+    throw Object.assign(
+      new Error('SQLite store initialization failed: '+(e&&e.message)),
+      {code:'SQLITE_INIT_FAILED',cause:e});}}
+module.exports={openStore,LogCorruptError,eventChecksum,lineCrc,
+  sqliteModuleUnavailable};
