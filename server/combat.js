@@ -26,7 +26,14 @@ function entryGate(room, playerId) {
   }
   const wp = worldPlayer(room, playerId);
   if (!wp) return 'no-world-player';
-  if (!isRecord(wp)) return 'no-world-state';
+  // A bare record is not a live player: the authoritative fields
+  // must be present and well-typed, otherwise {} / {hp:100} /
+  // {dead:false} would slip past (undefined dead, NaN comparison)
+  // and be treated as alive.
+  if (!isRecord(wp) || !Number.isFinite(wp.hp) ||
+      typeof wp.dead !== 'boolean') {
+    return 'no-world-state';
+  }
   if (wp.dead || wp.hp <= 0) return 'player-dead';
   return null;
 }

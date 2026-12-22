@@ -483,6 +483,14 @@ async function main() {
       ['players invalid', { ...room, world: { ...world0, players: [] } }],
       ['player state invalid',
         { ...room, world: { ...world0, players: { [a.id]: 'alive' } } }],
+      // Incomplete authoritative state must not read as alive:
+      // undefined dead / missing hp used to pass the gate.
+      ...[{}, { hp: 100 }, { dead: false },
+        { hp: '100', dead: false }, { hp: 100, dead: 'no' },
+        { hp: NaN, dead: false }, { hp: Infinity, dead: false },
+        { hp: null, dead: false }, { hp: 100, dead: null },
+      ].map((wp) => ['player state incomplete ' + JSON.stringify(wp),
+        { ...room, world: { ...world0, players: { [a.id]: wp } } }]),
     ];
     for (const [name, badRoom] of variants) {
       const posBefore = { ...a.pos };
