@@ -92,14 +92,27 @@
   var ZONES = [
     { id: 'predator-ground', name: '掠食虫活动区（占位）', kind: 'zone',
       x: 33 * TILE, y: 22 * TILE },
-    { id: 'spitter-nest', name: '喷吐者巢穴（占位）', kind: 'zone',
+    { id: 'spore-nest', name: '孢子飞行体巢穴', kind: 'zone',
       x: 42 * TILE, y: 6 * TILE },
-    { id: 'boss-grove', name: '森林守卫领地（占位）', kind: 'zone',
+    { id: 'armored-grove', name: '装甲兽领地', kind: 'zone',
       x: 44 * TILE, y: 30 * TILE },
     { id: 'console-west', name: '西控制台（占位）', kind: 'zone',
       x: 20 * TILE, y: 21 * TILE },
     { id: 'console-east', name: '东控制台（占位）', kind: 'zone',
       x: 38 * TILE, y: 17 * TILE },
+  ];
+  /* Demo 1.4-B enemy spawn table (plan §3): unique definition.
+     Positions sit in forest clearings so every spawn is reachable
+     and never inside a collider. */
+  var ENEMY_SPAWNS = [
+    { id: 'spawn-predator-1', type: 'predator', x: 33 * TILE, y: 22 * TILE },
+    { id: 'spawn-predator-2', type: 'predator', x: 30 * TILE, y: 8 * TILE },
+    { id: 'spawn-predator-3', type: 'predator', x: 28 * TILE, y: 30 * TILE },
+    { id: 'spawn-armored-1', type: 'armored', x: 44 * TILE, y: 30 * TILE },
+    { id: 'spawn-armored-2', type: 'armored', x: 40 * TILE, y: 26 * TILE },
+    { id: 'spawn-spore-1', type: 'spore', x: 42 * TILE, y: 6 * TILE },
+    { id: 'spawn-spore-2', type: 'spore', x: 36 * TILE, y: 12 * TILE },
+    { id: 'spawn-spore-3', type: 'spore', x: 38 * TILE, y: 17 * TILE },
   ];
   var POINTS = CHECKPOINTS.concat(RESOURCE_NODES, ZONES);
   function pointById(id) {
@@ -112,6 +125,13 @@
   function rectPx(r) {
     return { x: r.tx * TILE, y: r.ty * TILE, w: r.tw * TILE, h: r.th * TILE };
   }
+  var FACILITY_COLLIDERS = FACILITIES.map(rectPx);
+  var BASE_COLLIDERS = BASE_OBSTACLES.map(function (t) {
+    return rectPx({ tx: t[0], ty: t[1], tw: 1, th: 1 });
+  });
+  var TREE_COLLIDERS = TREES.map(function (t) {
+    return rectPx({ tx: t[0], ty: t[1], tw: 1, th: 1 });
+  });
   var COLLIDERS = FACILITIES.concat(OBSTACLES).map(rectPx);
   function isRoad(tx, ty) {
     if (tx === 12 || tx === 13) return ty >= 5 && ty < H - 1;
@@ -127,19 +147,55 @@
     var dx = x - cx, dy = y - cy;
     return dx * dx + dy * dy < r * r;
   }
-  function collides(x, y, r) {
+  function collidesIn(x, y, r, list) {
     r = r || PLAYER_RADIUS;
     if (x < r + 4 || y < r + 4 || x > PIXEL_W - r - 4 || y > PIXEL_H - r - 4) return true;
-    for (var i = 0; i < COLLIDERS.length; i++) {
-      if (circleHitsRect(x, y, r, COLLIDERS[i])) return true;
+    for (var i = 0; i < list.length; i++) {
+      if (circleHitsRect(x, y, r, list[i])) return true;
     }
     return false;
   }
-  function moveWithCollision(x, y, dx, dy) {
+  function collides(x, y, r) { return collidesIn(x, y, r, COLLIDERS); }
+  /* Spore flyers cross trees but not facilities/base obstacles or
+     the map boundary (plan §5/§11.3). Their projectiles use the
+     full collider set via hasLineOfSight. */
+  function collidesFlying(x, y, r) {
+    return collidesIn(x, y, r, FACILITY_COLLIDERS.concat(BASE_COLLIDERS));
+  }
+  function moveWithCollision(x, y, dx, dy, r, flying) {
+    var hit = flying ? collidesFlying : collides;
     var nx = x + dx, ny = y + dy;
-    if (!collides(nx, y)) x = nx;
-    if (!collides(x, ny)) y = ny;
+    if (!hit(nx, y, r)) x = nx;
+    if (!hit(x, ny, r)) y = ny;
     return { x: x, y: y };
+  }
+  /* Segment vs rect (slab method). Touching an edge counts as
+     blocked only when the segment passes through the interior,
+     so grazing a corner does not blind auto-aim. */
+  function segmentHitsRect(x1, y1, x2, y2, rect) {
+    var dx = x2 - x1, dy = y2 - y1, t0 = 0, t1 = 1;
+    var axes = [[x1, dx, rect.x, rect.x + rect.w],
+                [y1, dy, rect.y, rect.y + rect.h]];
+    for (var i = 0; i < 2; i++) {
+      var o = axes[i][0], d = axes[i][1], lo = axes[i][2], hi = axes[i][3];
+      if (Math.abs(d) < 1e-9) {
+        if (o <= lo || o >= hi) return false;
+      } else {
+        var ta = (lo - o) / d, tb = (hi - o) / d;
+        if (ta > tb) { var tmp = ta; ta = tb; tb = tmp; }
+        t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+        if (t0 >= t1) return false;
+      }
+    }
+    return t1 > 0 && t0 < 1;
+  }
+  function hasLineOfSight(x1, y1, x2, y2) {
+    if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 ||
+        x1 > PIXEL_W || y1 > PIXEL_H || x2 > PIXEL_W || y2 > PIXEL_H) return false;
+    for (var i = 0; i < COLLIDERS.length; i++) {
+      if (segmentHitsRect(x1, y1, x2, y2, COLLIDERS[i])) return false;
+    }
+    return true;
   }
   function distToRect(x, y, rect) {
     var cx = Math.max(rect.x, Math.min(x, rect.x + rect.w));
@@ -172,8 +228,11 @@
     FACILITIES: FACILITIES, OBSTACLES: OBSTACLES, TREES: TREES,
     SPAWNS: SPAWNS, CHECKPOINTS: CHECKPOINTS,
     RESOURCE_NODES: RESOURCE_NODES, ZONES: ZONES, POINTS: POINTS,
+    ENEMY_SPAWNS: ENEMY_SPAWNS, FACILITY_COLLIDERS: FACILITY_COLLIDERS,
+    TREE_COLLIDERS: TREE_COLLIDERS,
     pointById: pointById, rectPx: rectPx, isRoad: isRoad,
-    isForest: isForest, collides: collides,
+    isForest: isForest, collides: collides, collidesFlying: collidesFlying,
+    hasLineOfSight: hasLineOfSight, segmentHitsRect: segmentHitsRect,
     moveWithCollision: moveWithCollision, facilityById: facilityById,
     facilityNear: facilityNear, nearFacility: nearFacility,
   };
