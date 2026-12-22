@@ -308,7 +308,11 @@ async function main() {
       assert.throws(() => store.truncateEvents('R3', 1),
         /injected dir fsync/, 'parent-dir fsync failure is reported');
     } finally { fs.fsyncSync = realFsync; }
-    assert.strictEqual(fsyncCalls, 2, 'tmp file then parent directory fsynced');
+    assert.strictEqual(fsyncCalls, 4,
+      'tmp+dir fsync, then restore tmp+dir fsync after post-rename failure');
+    assert.deepStrictEqual(
+      store.loadEvents('R3', 0).events.map((e) => e.eventSeq), [1, 2],
+      'post-rename dir-fsync failure restores previous log content');
     // Healthy path still truncates and is readable afterwards.
     store.truncateEvents('R3', 1);
     assert.deepStrictEqual(
@@ -704,6 +708,171 @@ async function main() {
       ok('P1 tick batch ' + store2.kind +
         ': failure restores memory, restart replays nothing partial');
     }
+  }
+
+
+  {
+    // P1-1 (4th review): JSON rename succeeds but parent-dir fsync
+    // fails. The commit must not be reported as plain failure while
+    // the file already holds the new batch: previous content is
+    // restored+verified (committed=false, caller rollback is safe),
+    // or, if restore cannot be verified, committed=true so the
+    // caller keeps memory and safe-pauses. Restart must agree.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    store.appendEvent('R4', { eventSeq: 1, type: 'discovered', pointId: 'x' });
+    const realFsync = fs.fsyncSync;
+    let fsyncCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      if (fsyncCalls === 2) throw Object.assign(
+        new Error('injected dir fsync after rename'), { code: 'EIO' });
+      return realFsync(fd);
+    };
+    let err = null;
+    try {
+      store.appendEvents('R4', [
+        { eventSeq: 2, type: 'discovered', pointId: 'y' },
+        { eventSeq: 3, type: 'checkpoint', pointId: 'y' }]);
+    } catch (e) { err = e; } finally { fs.fsyncSync = realFsync; }
+    assert.ok(err && err.committed === false,
+      'restored post-rename failure reports committed=false');
+    assert.strictEqual(err.phase, 'post-rename-restored');
+    assert.deepStrictEqual(
+      store.loadEvents('R4', 0).events.map((e) => e.eventSeq), [1],
+      'visible log restored to pre-batch content');
+    // Healthy retry of the same batch commits cleanly.
+    store.appendEvents('R4', [
+      { eventSeq: 2, type: 'discovered', pointId: 'y' },
+      { eventSeq: 3, type: 'checkpoint', pointId: 'y' }]);
+    assert.deepStrictEqual(
+      store.loadEvents('R4', 0).events.map((e) => e.eventSeq), [1, 2, 3]);
+    store.close();
+    ok('P1-1 json post-rename fsync fail: restored, committed=false, retry ok');
+  }
+  {
+    // Restore itself fails -> LOG_COMMIT_UNCONFIRMED committed=true,
+    // and the replaced log (not the old one) is what restart sees.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    store.appendEvent('R5', { eventSeq: 1, type: 'discovered', pointId: 'x' });
+    const realFsync = fs.fsyncSync, realRename = fs.renameSync;
+    let fsyncCalls = 0, renameCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      if (fsyncCalls === 2) throw Object.assign(
+        new Error('injected dir fsync after rename'), { code: 'EIO' });
+      return realFsync(fd);
+    };
+    fs.renameSync = (a, b) => {
+      renameCalls++;
+      if (renameCalls === 2) throw Object.assign(
+        new Error('injected restore rename'), { code: 'EIO' });
+      return realRename(a, b);
+    };
+    let err = null;
+    try {
+      store.appendEvents('R5', [
+        { eventSeq: 2, type: 'discovered', pointId: 'y' }]);
+    } catch (e) { err = e; } finally {
+      fs.fsyncSync = realFsync; fs.renameSync = realRename;
+    }
+    assert.ok(err && err.code === 'LOG_COMMIT_UNCONFIRMED' &&
+      err.committed === true, 'unrestorable replace reports committed=true');
+    assert.deepStrictEqual(
+      store.loadEvents('R5', 0).events.map((e) => e.eventSeq), [1, 2],
+      'replaced log stays visible, never misreported as uncommitted');
+    store.close();
+    const store2 = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    assert.deepStrictEqual(
+      store2.loadEvents('R5', 0).events.map((e) => e.eventSeq), [1, 2],
+      'restart replays the committed batch');
+    store2.close();
+    ok('P1-1 json unrestorable replace: committed=true, restart consistent');
+  }
+  {
+    // Rooms level, restored path: tick batch rename ok, dir fsync
+    // fails once -> memory rolled back AND log restored, restart
+    // replays nothing, no safe-pause.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const { manager, room, a } = playingRoom(store);
+    const point = Map.pointById('ruin-safe-room');
+    a.pos = { x: point.x, y: point.y };
+    room.players[1].pos = { x: point.x, y: point.y };
+    const worldBefore = JSON.stringify(room.world);
+    const realFsync = fs.fsyncSync;
+    let fsyncCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      if (fsyncCalls === 2) throw Object.assign(
+        new Error('injected tick dir fsync'), { code: 'EIO' });
+      return realFsync(fd);
+    };
+    let r;
+    try { r = manager._worldTickRoom(room, 0.1, Date.now()); }
+    finally { fs.fsyncSync = realFsync; }
+    assert.deepStrictEqual(r.events, []);
+    assert.strictEqual(room.safePaused, null);
+    assert.strictEqual(JSON.stringify(room.world), worldBefore,
+      'memory rolled back only because log was restored');
+    assert.deepStrictEqual(store.loadEvents(room.code, 0).events, []);
+    store.close();
+    const store2 = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const room2 = new RoomManager(store2).rooms.get(room.code);
+    assert.strictEqual(room2.world.eventSeq, 0);
+    assert.deepStrictEqual(room2.world.discovered, {});
+    assert.strictEqual(room2.safePaused, null);
+    store2.close();
+    ok('P1-1 tick post-rename fsync fail: memory+log both restored, restart clean');
+  }
+  {
+    // Rooms level, committed path: restore also fails -> ticked
+    // world is KEPT (not rolled back), room safe-pauses, restart
+    // replays the same events and stays safe-paused.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const { manager, room, a } = playingRoom(store);
+    const point = Map.pointById('ruin-safe-room');
+    a.pos = { x: point.x, y: point.y };
+    room.players[1].pos = { x: point.x, y: point.y };
+    // Ensure a previous (empty) log file exists so restore must
+    // rename the old content back, which we then make fail.
+    store.appendEvent(room.code,
+      { eventSeq: 1, type: 'discovered', pointId: 'seed' });
+    store.truncateEvents(room.code, 1);
+    const realFsync = fs.fsyncSync, realRename = fs.renameSync;
+    let fsyncCalls = 0, renameCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      if (fsyncCalls === 2) throw Object.assign(
+        new Error('injected tick dir fsync'), { code: 'EIO' });
+      return realFsync(fd);
+    };
+    fs.renameSync = (x, y) => {
+      renameCalls++;
+      if (renameCalls === 2) throw Object.assign(
+        new Error('injected restore rename'), { code: 'EIO' });
+      return realRename(x, y);
+    };
+    let r;
+    try { r = manager._worldTickRoom(room, 0.1, Date.now()); }
+    finally { fs.fsyncSync = realFsync; fs.renameSync = realRename; }
+    assert.deepStrictEqual(r.events, []);
+    assert.ok(room.safePaused &&
+      room.safePaused.failureType === 'commit-unconfirmed',
+      'committed-but-unconfirmed tick safe-pauses');
+    assert.ok(room.world.discovered[point.id],
+      'ticked world kept, not rolled back over replaced log');
+    assert.ok(store.loadEvents(room.code, 0).events.length >= 2);
+    store.close();
+    const store2 = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const room2 = new RoomManager(store2).rooms.get(room.code);
+    assert.ok(room2.world.discovered[point.id],
+      'restart replays committed tick events');
+    assert.ok(room2.safePaused, 'restart stays safe-paused');
+    store2.close();
+    ok('P1-1 tick commit-unconfirmed: world kept, safe-paused, restart consistent');
   }
 
   console.log('\n' + passed + ' checks passed (coop-1.4b)');

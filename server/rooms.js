@@ -459,6 +459,17 @@ class RoomManager {
     try {
       this.store.appendEvent(room.code, r.event);
     } catch (e) {
+      if (e.committed) {
+        // Log file was already replaced (durability unconfirmed):
+        // rolling memory back would diverge from what a restart
+        // replays. Keep the settled world and safe-pause.
+        this._enterSafePaused(room, { failureType: 'commit-unconfirmed',
+          corruptEventSeq: r.event.eventSeq,
+          snapshotBoundary: room.world.lastAppliedEventSeq });
+        return { result: { ok: false, reason: 'log-corrupt-safe-pause',
+          lastShotSeq: room.world.players[player.id].lastShotSeq },
+          deltaEvents: [] };
+      }
       room.world = backup;
       if (e.code === 'LOG_CORRUPT') {
         this._enterSafePaused(room, e.info);
@@ -490,6 +501,17 @@ class RoomManager {
       // restart never replays a partial tick.
       if (critical.length) this.store.appendEvents(room.code, critical);
     } catch (e) {
+      if (e.committed) {
+        // Batch already replaced the log file but durability is
+        // unconfirmed and restore failed: keep the ticked world
+        // (a restart will replay these events) and safe-pause
+        // instead of restoring the pre-tick backup.
+        this._enterSafePaused(room, { failureType: 'commit-unconfirmed',
+          corruptEventSeq: critical.length
+            ? critical[critical.length - 1].eventSeq : null,
+          snapshotBoundary: room.world.lastAppliedEventSeq });
+        return { room, events: [], safePaused: room.safePaused };
+      }
       room.world = backup;
       if (e.code === 'LOG_CORRUPT') this._enterSafePaused(room, e.info);
       return { room, events: [], safePaused: room.safePaused };

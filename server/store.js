@@ -157,25 +157,60 @@ function openJson(dbPath){
   function preserveCorrupt(code){const f=eventFile(code);
     if(fs.existsSync(f)){try{fs.copyFileSync(f,f+'.corrupt-'+Date.now());}catch(e){}}}
   // Atomic whole-log replace: tmp file + fsync + rename + parent
-  // dir fsync. Either the old log or the complete new log is
-  // visible after a crash/failure, never a partial batch. Any
-  // failure throws and leaves the original file untouched.
+  // dir fsync. Commit semantics are explicit so callers can keep
+  // memory and log consistent:
+  //  - failure BEFORE rename: nothing was replaced; the thrown
+  //    error has committed=false and the caller may safely roll
+  //    back its in-memory state.
+  //  - failure AFTER rename (parent-dir fsync): the new log is
+  //    already visible, so reporting plain failure would let the
+  //    caller restore old memory while a restart replays the new
+  //    events. We therefore restore the previous file content
+  //    (tmp+fsync+rename) and verify the visible bytes match it;
+  //    only then throw with committed=false. If the restore
+  //    cannot be verified, throw code LOG_COMMIT_UNCONFIRMED
+  //    with committed=true: the caller must NOT roll back memory
+  //    and must safe-pause for manual recovery instead.
   function writeAllAtomic(code,events){
     const f=eventFile(code),tmp=f+'.tmp';
     const body=events.map(e=>{const payload=Object.assign({},e);
       delete payload.eventSeq;delete payload.type;
       return JSON.stringify({eventSeq:e.eventSeq,type:e.type,payload,
         crc:lineCrc(e.eventSeq,e.type,payload)});}).join('\n');
+    const newBody=body?body+'\n':'';
+    const oldBody=fs.existsSync(f)?fs.readFileSync(f,'utf8'):null;
+    const fsyncPath=(target)=>{const fd=fs.openSync(target,'r');
+      try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}};
+    let replaced=false;
     try{
-      fs.writeFileSync(tmp,body?body+'\n':'');
-      const fd=fs.openSync(tmp,'r');
-      try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-      fs.renameSync(tmp,f);
-      const dfd=fs.openSync(path.dirname(f),'r');
-      try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}
+      fs.writeFileSync(tmp,newBody);
+      fsyncPath(tmp);
+      fs.renameSync(tmp,f);replaced=true;
+      fsyncPath(path.dirname(f));
     }catch(e){
       try{fs.unlinkSync(tmp);}catch(err){}
-      throw e;}}
+      if(!replaced){e.committed=false;e.phase='pre-rename';throw e;}
+      // Rename already happened: restore previous visible content
+      // before claiming the commit did not happen.
+      let restored=false;
+      try{
+        if(oldBody==null){try{fs.unlinkSync(f);}catch(err){}}
+        else{
+          fs.writeFileSync(tmp,oldBody);
+          fsyncPath(tmp);
+          fs.renameSync(tmp,f);
+        }
+        try{fsyncPath(path.dirname(f));}catch(err){/* verified below */}
+        restored=oldBody==null?!fs.existsSync(f)
+          :fs.existsSync(f)&&fs.readFileSync(f,'utf8')===oldBody;
+      }catch(err){restored=false;}
+      try{fs.unlinkSync(tmp);}catch(err){}
+      if(restored){e.committed=false;e.phase='post-rename-restored';throw e;}
+      throw Object.assign(new Error(
+        'event log replaced but durability unconfirmed and restore '+
+        'could not be verified: '+(e&&e.message)),
+        {code:'LOG_COMMIT_UNCONFIRMED',committed:true,
+         phase:'post-rename',cause:e});}}
   return{kind:'json-fallback',dbPath,eventsDir,
     loadAll(){return Object.keys(map).map(code=>({code,data:map[code]}));},
     upsert(code,data){map[code]=data;flush();},
