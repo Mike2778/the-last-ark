@@ -3,6 +3,7 @@
 - 基线：`demo-1.0.1` @ `c2221efd5816c0545acb0232678d195ced99a852`（Demo 1.4-B / PR #10 合并后）
 - 依据：`docs/current-build-audit.md`（PR #11）及 ChatGPT 独立复审（2026-12-22，有条件通过）
 - 状态：**仅方案**。未经 ChatGPT 复审 + Noah 明确批准，不实施、不合并、不开始 1.4-C 编码。
+- 修订记录：2026-12-22 按 ChatGPT PR #12 独立方案复审（有条件通过）补三处——P1-2 epoch 贯穿存储主键与旧表迁移、P1-3 存储级损坏处理、P1-1 bind 阶段第二次 persist 失败回滚；仍只改本文档。
 - 分类口径：技术故障 P0 ×0；玩法闭环阻断项 GB-1（倒地救援）/GB-2（掉落拾取）/GB-3（双人结局）；P1 ×13、P2 ×21。
 
 ## 总体顺序
@@ -19,33 +20,41 @@
 ### P1-1 持久化失败保护、座位回滚（已实测复现）
 
 - 现状证据：`upsert` 抛错时 create 留孤儿房、join 玩家已入座但 token 永不下发（见体检报告复现输出）；`server.js` 消息处理与定时器无顶层捕获，异常可崩整个进程【代码审查推断】。
+- 复审补充（bind 阶段）：创建/加入流程不止一次 persist——`createRoom()`/`joinRoom()` 入内存并 persist → 服务端发 `joined` → `bind()` 改在线状态 → `refreshStatus()` 再次 `manager.persist(room)`。第一次 persist 成功、第二次失败同样会留下「客户端以为已加入、服务器绑定状态未确认」的半提交状态，只处理 create/join 不够。
 - 方案：
-  1. 消息处理、房间队列任务、定时器（world tick / legacy tick / sweep / heartbeat）统一顶层 try/catch：捕获后回 `{type:'error',error:'persist-failed'}`（或内部日志+连接级错误），进程不退出，其他房间不受影响；队列任务失败必须把结果回给发起连接，不再吞错。
+  1. 消息处理、房间队列任务、定时器（world tick / legacy tick / sweep / heartbeat）统一顶层 try/catch：捕获后回 `{type:'error',error:'persist-failed'}`（或内部日志+连接级错误），进程不退出，其他房间不受影响；队列任务失败必须把结果回给发起连接，不再吞错（Promise rejection 必须有归属：回执、连接级 error 或明确的内部告警+状态处置，不允许无声丢弃）。
   2. create/join 改为「先构造候选状态 → persist 成功 → 再入座/入表」或失败回滚：create 失败不留房间；join 失败不占座位、token 不下发且可重试（同昵称重新 join 成功）。
-  3. action/fire 等已结算路径保持现有原子语义（日志先落盘、失败回滚、committed=true 时 safe-pause），不因顶层捕获改变幂等结论；persist 失败的 action 不消费 actionId、不推进 seq。
-  4. close/sweep/remove 失败不崩进程，保留房间并告警，下轮重试。
-- 测试：create/join/ready/move-stop/close/sweep 各注入 upsert 失败，断言进程存活、座位不烧毁、可重试成功、其他房间可正常操作；队列任务失败收到 error 回执。
+  3. bind 阶段纳入同一提交边界：`joined` 消息只能在绑定状态（online/conns/status）persist 确认成功后发送；bind/`refreshStatus` 的第二次 persist 失败时，回滚 online、conns 连接映射与 room.status 到 bind 前状态（新房则整体撤销房间与座位），客户端收到明确失败回执且可重试，不出现「收到 joined 但服务器未绑定」或「座位被烧毁」。实现形态二选一并在编码方案中定版：(a) create/join+bind 合并为一次候选状态 persist 后再发 joined；(b) 两阶段提交，第二阶段失败执行上述回滚。无论哪种，joined 的发送时点是验收点。
+  4. 其余 persist 入口逐一明确失败语义，不留默认：ready 失败不进入 ready/playing 且回执错误、可重试；重连（rejoin/bind 已有座位）失败不改变原 online/status、不踢掉原连接映射，客户端可重试；断线处理 persist 失败时内存先置离线保安全（不让幽灵在线阻塞暂停逻辑），落盘失败告警并在下次 persist 时补写，重启后以落盘状态为准且不得把已断线玩家恢复为在线可操作；move-stop 失败不崩进程、速度预算不因失败被重复扣减，下一条 move 可正常处理。每个入口在编码时列一张「失败时内存状态/落盘状态/客户端回执/可否重试」表并逐项测试。
+  5. action/fire 等已结算路径保持现有原子语义（日志先落盘、失败回滚、committed=true 时 safe-pause），不因顶层捕获改变幂等结论；persist 失败的 action 不消费 actionId、不推进 seq。异常捕获不等于事务回滚：已经提交（committed=true）的事件不得因外层 catch 盲目回滚内存，仍按 1.4-B 语义保留世界并 safe-pause；只有确认未提交（committed=false）的才允许回滚。
+  6. close/sweep/remove 失败不崩进程，保留房间并告警，下轮重试。
+- 测试：create/join/ready/move-stop/close/sweep 各注入 upsert 失败，断言进程存活、座位不烧毁、可重试成功、其他房间可正常操作；队列任务失败收到 error 回执。新增 bind 专项：第一次 persist 成功、bind/refreshStatus 第二次 persist 注入失败，断言 joined 未提前发送、online/conns/status 回滚、座位可重试、其他房间不受影响；ready/重连/断线/move-stop 各注入失败断言上表语义；committed=true 事件遇外层异常不回滚、进 safe-pause。
 
 ### P1-2 世界重置与事件日志代次隔离（已实测复现）
 
 - 现状证据：不兼容世界重置后旧 `playerDead` 仍重放，玩家 `dead=true,hp=0`（见体检报告复现输出）。根源：`loadWorld` 重置时 eventSeq/boundary 归零，`_restoreEventLog` 无条件重放全部旧日志，无代次概念。
 - 方案（日志代次 epoch，优先于直接删日志）：
-  1. 世界快照与事件日志各带 `logEpoch`（整数，默认 1；旧存档无字段按 1 迁移）。
-  2. `loadWorld` 发生不兼容重置时 epoch+1 并在世界 notice 中明示；恢复流程只重放与当前 epoch 相同的事件，旧代事件保留但不重放（可审计），新事件序号在新代内从 1 起、与旧代以 `(epoch,eventSeq)` 区分唯一性（SQLite 唯一约束与 JSON 校验同步纳入 epoch；shot 幂等键纳入 epoch 防跨代冲突）。
-  3. 重置与 epoch 递增必须同一次 persist 原子落盘；persist 失败则房间 safe-pause，不以半重置状态运行。
-  4. 兼容迁移（同版本逐字段修复）不递增 epoch，旧日志正常重放，1.4-B 幂等语义不变。
+  1. 世界快照与事件日志各带 `logEpoch`（整数，默认 1；旧存档无字段按 1 迁移）。每条事件记录本身携带 epoch 字段（不只靠快照推断），校验和/checksum 覆盖范围同步纳入 epoch。
+  2. epoch 贯穿整个存储主键（复审必须项）：SQLite 事件表主键由 `(code, event_seq)` 改为 `(code, epoch, event_seq)`，shot 唯一约束由 `(code, player_id, shot_seq)` 改为 `(code, epoch, player_id, shot_seq)`；重置后 eventSeq/shotSeq 在新代内从 1 重新开始也不与旧代冲突。JSON 后端采用完全一致的代次校验：事件行带 epoch、序号连续性与 shot 唯一性都在 `(code, epoch)` 作用域内校验，重复事件完整 payload 比较同样先比 epoch。`loadEvents(code, epoch)` 必须接收当前 epoch、只返回当前代事件；旧代事件保留在库/文件中可审计，但绝不参与新世界恢复。append 写入时校验事件 epoch 与房间当前 epoch 一致，跨代写入直接拒绝（防旧队列任务迟到写入新代）。
+  3. SQLite 旧表迁移（不能只改 CREATE TABLE，旧表主键/唯一约束仍在）：启动时检测 `room_events` 旧结构，执行事务内迁移——建新表（新主键/唯一约束）→ 旧行以 epoch=1 拷入（checksum 按含 epoch 的新覆盖范围重算或保留旧校验并标注版本，二选一在编码方案定版）→ 行数与逐行校验核对 → 原子换表（rename）→ 迁移失败整事务回滚、保留旧表并进入存储级故障保护（见 P1-3），不带半迁移状态启动。迁移须可重复执行（已是新结构则跳过），并有旧结构样本库的迁移测试。
+  4. `loadWorld` 发生不兼容重置时 epoch+1 并在世界 notice 中明示；兼容迁移（同版本逐字段修复）不递增 epoch，旧日志正常重放，1.4-B 幂等语义不变。
+  5. 跨存储原子边界（复审必须项）：房间快照与事件日志是分开写入的，世界重置、epoch 递增、快照恢复边界必须形成一致的持久化提交，不能出现「世界已重置、epoch 已变、但旧快照或旧事件仍被当作当前数据」。定版为可恢复两阶段协议：(a) 先持久化「重置意图」记录（房间码、旧 epoch、新 epoch、新世界快照边界=0、状态 pending）；(b) 再原子写入新世界快照（含新 epoch）；(c) 最后把意图标记 committed。启动恢复时若发现 pending 意图，按意图完成或回滚到一致状态（新快照已落盘则补 committed 并只认新代日志；未落盘则丢弃意图、保留旧世界+旧代日志），任何中间崩溃点重启后都只能看到「旧世界+旧代」或「新世界+新代」两种一致组合。SQLite 后端若快照与事件同库，可用单事务实现等效原子性，但语义与 JSON 后端保持一致并同样过崩溃注入测试。persist 任一步失败则房间 safe-pause，不以半重置状态运行。
 - 备选（不推荐）：重置时归档/清空日志——实现简单但销毁审计证据，且与「保留损坏/旧数据」原则冲突；仅当 epoch 改造被复审否决时采用，且须先归档副本。
-- 测试：不兼容 world + 含 shot/playerDead/discovered/checkpoint 旧日志重启，新世界干净、序号不冲突、新 shotSeq 从 1 可用；同版本损坏字段修复不误增 epoch；epoch 递增 persist 失败进 safe-pause。
+- 测试：不兼容 world + 含 shot/playerDead/discovered/checkpoint 旧日志重启，新世界干净、序号不冲突、新 shotSeq 从 1 可用；同版本损坏字段修复不误增 epoch；epoch 递增 persist 失败进 safe-pause。新增：SQLite 旧结构样本迁移后主键/唯一约束含 epoch、旧行 epoch=1 可查不重放、迁移中断回滚；JSON/SQLite 双后端 `loadEvents` 只返回当前代、跨代 append 被拒；两阶段协议在意图写入后/新快照写入后/committed 前各注入崩溃，重启后均为一致组合、无旧事件重放进新世界。
 
 ### P1-3 损坏房间隔离（已实测复现）
 
 - 现状证据：`players:{}` 房间行使 `RoomManager` 构造抛 `TypeError`，全服无法启动（见体检报告复现输出）；`loadAll` 无 checksum，JSON 解析错误直接上抛。
+- 复审补充（存储级损坏）：当前 JSON 后端 `rooms.json` 整体 `JSON.parse` 失败时直接 `map = {}` 静默清零后启动空服务器，这不是逐房隔离；SQLite `loadAll` 单行 JSON 解析异常也会中断全部加载。必须区分单房损坏与整个存储文件损坏，两种策略不同。
 - 方案：
   1. 启动逐房 try/catch：单房构造/恢复失败只隔离该房（标记 quarantined/safe-paused + 告警日志含房间码与失败类型），正常房照常加载可玩。
   2. 隔离房数据原样保留不删除、不覆盖；玩家凭 token 进入时收到明确提示（房间数据损坏、等待处理），不静默重置。
   3. Room 构造逐字段清洗（players/processed 形状、玩家字段、game 走 migrateSave 校验——顺带覆盖 P1-8 的恢复校验部分，但双轨落盘节奏不在本批）。
-  4. `rooms.data` 增加 checksum（写入时计算、读取时校验，覆盖 code+data）；校验失败按损坏房隔离，不静默清零（JSON 后端解析失败同样隔离并保留副本，覆盖 P2-5 的静默清零部分）。
-- 测试：混合正常+损坏房（players 形状错、processed 形状错、checksum 不符、JSON 损坏）启动，正常房可玩、损坏房隔离且数据保留、告警可查。
+  4. `rooms.data` 增加 checksum（写入时计算、读取时校验，覆盖 code+data）；校验失败按损坏房隔离，不静默清零。
+  5. 整个 `rooms.json` 无法解析（存储级损坏）：保留原始文件副本（另存带时间戳的 `.corrupt-<时间戳>`，原文件不覆盖），进入存储级故障保护——明确报错并拒绝以空状态启动（或只读降级且禁止新建/覆盖写入，二选一在编码方案定版），绝不静默清零后启动空服务器让后续 persist 覆盖掉唯一副本；人工恢复走 P1-4 管理员审计流程。事件日志 JSON 文件整体损坏沿用 1.4-B 已定版的 safe-pause 语义，与此一致。
+  6. SQLite 单行损坏逐行隔离：`loadAll` 逐行捕获 JSON 解析/checksum 校验错误，坏行对应房间隔离（保留原行数据+告警），其余行正常加载；一个坏行不得中断全部 `loadAll`。
+  7. `World.loadWorld()` 自动重置不得绕过隔离：明确区分三类——(a) 可预期版本迁移（已知旧版本、字段可映射）：正常迁移，epoch 不递增（见 P1-2）；(b) 单字段可修复（类型/范围错但可确定性修复）：逐字段修复并记录 notice；(c) 损坏或无法验证（结构缺失、校验失败、版本未知）：隔离该房、保留数据，禁止自动创建新世界覆盖。分类规则在编码方案中列表定版，每类至少一个测试样本。
+- 测试：混合正常+损坏房（players 形状错、processed 形状错、checksum 不符、单房 JSON 损坏）启动，正常房可玩、损坏房隔离且数据保留、告警可查。新增：整个 `rooms.json` 损坏时保留副本、拒绝空启动/只读降级、原文件未被覆盖；SQLite 混入一行坏 JSON 时其余房间正常加载、坏行隔离；loadWorld 三类样本（可迁移/可修复/须隔离）各断言处置正确、须隔离样本不被自动重置。
 
 ### P1-10 移动端紧凑布局与真实控件可见性
 
