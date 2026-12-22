@@ -1,5 +1,18 @@
 # 版本记录
 
+## Demo 1.4-B 敌人与战斗系统 — 2026-12-22（demo-1.4-b，PR #10，未合并）
+- 三种敌人服务器 AI（掠食虫/装甲兽正面减伤/孢子飞行体越树
+  弹丸阻挡）、能量手枪+脉冲步枪、服务器自动瞄准/切目标/
+  切武器、死亡 dead 状态服务器强制、掉落只生成不拾取
+- shotSeq 严格连续幂等；事件日志双后端（SQLite checksum +
+  JSON crc/fsync）先落日志后确认；日志损坏 room.safePaused
+  安全暂停与人工恢复；10Hz tick 只入房间串行队列
+- 客户端敌人/弹丸/掉落/锁定/血条渲染，开火/切目标/切武器
+  触控按钮与 HP/弹药 HUD；worldSaveVersion 保持 1
+- 测试 npm test 19 文件 219 项全绿；双窗口 14/14（390×844
+  模拟，非真机）；真双手机/HTTPS-WSS 未测。详见
+  docs/demo-1.4b-report.md
+
 ## Demo 1.4-A PR #9 第二次复审修复 — 2026-12-21（demo-1.4-a，未合并）
 - P2 客户端增量处理顺序（coop/coop.js）：m.seq <= worldSeq
   的重复/过期增量先行直接忽略，不请求 resync、不改缓存；

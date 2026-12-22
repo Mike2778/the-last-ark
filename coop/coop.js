@@ -238,7 +238,7 @@ function render() {
 function renderCombatHud() {
   var hud = $('combatHud');
   if (!hud) return;
-  var me = worldCache && worldCache.players[myId];
+  var me = worldCache && worldCache.players && worldCache.players[myId];
   if (!me) { hud.textContent = ''; return; }
   var balance = window.ArkWorldBalance;
   var weapon = balance && balance.WEAPONS[me.weaponId];
