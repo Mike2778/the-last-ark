@@ -18,7 +18,13 @@
   死亡门、拒绝零副作用不消耗 actionId（cb2610b）；P1 tick
   关键事件 appendEvents 整批原子提交（SQLite 事务/JSON
   tmp+rename），第二条失败无部分事件、重启不重放（3868ebf）
-- 测试 npm test 19 文件 227 项全绿；双窗口 14/14（390×844
+- 第三次复审修复：P1-1 JSON rename 后目录 fsync 失败先恢复
+  旧日志并校验才报 committed=false，恢复不可校验报
+  LOG_COMMIT_UNCONFIRMED/committed=true，rooms 保留世界并
+  safe-pause（f66405b）；P1-2 重复事件完整 payload 比较，
+  同 seq/type 或 shot 冲突 payload 不同报 LOG_CORRUPT，
+  冲突批次不部分写入（b766285）
+- 测试 npm test 19 文件 233 项全绿；双窗口 14/14（390×844
   模拟，非真机）；真双手机/HTTPS-WSS 未测。详见
   docs/demo-1.4b-report.md
 
