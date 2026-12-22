@@ -9,6 +9,7 @@
 (function () {
   var Map = window.ArkWorldMap || window.ArkSceneMap;
   var worldState = null;
+  var combatFx = []; // tracers/damage numbers from server events
   var canvas, ctx, sendFn = null, getMyId = null, onInteract = null;
   var players = {};       // id -> render state {x,y,tx,ty,dir,moving,online,slot,nickname}
   var keys = {}, joy = { active: false, dx: 0, dy: 0 };
@@ -288,6 +289,11 @@
       ctx.beginPath(); ctx.ellipse(x + 16, y + 20, 13, 10, 0, Math.PI, 0); ctx.fill();
       px(x + 10, y + 10, 8, 5, '#86707f');
     });
+    if (window.ArkWorldRender && ArkWorldRender.drawCombat) {
+      combatFx = combatFx.filter(function (f) { return t - f.at < 600; });
+      ArkWorldRender.drawCombat(ctx, cam, VIEW_W, VIEW_H, worldState,
+        getMyId && getMyId(), t, combatFx);
+    }
     Object.keys(players).map(function (id) { return players[id]; })
       .sort(function (a, b) { return a.y - b.y; })
       .forEach(function (p) { drawPlayer(p, camX, camY, t); });
@@ -395,7 +401,20 @@
       // (full on join/reconnect/resync, deltas per tick).
     },
     onPositions: function (list) { syncPlayers(list); },
-    onWorld: function (world) { worldState = world; },
+    onWorld: function (world, events) {
+      worldState = world;
+      (events || []).forEach(function (e) {
+        if (e.type === 'shot' && e.targetAfter) {
+          var shooter = players[e.playerId];
+          if (shooter) combatFx.push({ kind: 'tracer', at: performance.now(),
+            x1: shooter.tx, y1: shooter.ty,
+            x2: e.targetAfter.x, y2: e.targetAfter.y });
+          combatFx.push({ kind: 'damage', at: performance.now(),
+            x: e.targetAfter.x, y: e.targetAfter.y,
+            damage: e.damage, killed: e.killed });
+        }
+      });
+    },
     _camera: function () {
       return window.ArkWorldRender
         ? ArkWorldRender.cameraFor(myPlayer(), VIEW_W, VIEW_H, Map)

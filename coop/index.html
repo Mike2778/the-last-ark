@@ -4,7 +4,7 @@
 <title>最后的方舟 · 双人合作</title>
 <link rel="stylesheet" href="coop.css"></head>
 <body>
-<header><h1>🚀 最后的方舟</h1><p>双人合作 · Demo 1.4-A 荧光森林世界骨架</p></header>
+<header><h1>🚀 最后的方舟</h1><p>双人合作 · Demo 1.4-B 敌人与战斗</p></header>
 
 <section id="lobby">
   <label>昵称 <input id="nickname" maxlength="16" placeholder="幸存者"></label>
@@ -25,9 +25,15 @@
   <div id="sceneWrap">
     <canvas id="scene" width="384" height="512"></canvas>
     <p id="scenePrompt">WASD / 摇杆移动 · 走到设施旁互动</p>
+    <p id="combatHud" role="status"></p>
     <div id="sceneControls">
       <div id="joystick" aria-label="虚拟摇杆"><div id="joyKnob"></div></div>
-      <button id="interactBtn" disabled>✋ 互动 (E)</button>
+      <div id="combatBtns">
+        <button id="switchTargetBtn" aria-label="切换目标">🎯 切目标</button>
+        <button id="switchWeaponBtn" aria-label="切换武器">🔄 切武器</button>
+        <button id="interactBtn" disabled>✋ 互动 (E)</button>
+        <button id="fireBtn" aria-label="开火">🔫 开火</button>
+      </div>
     </div>
     <p id="interactMsg" role="status"></p>
   </div>
@@ -57,6 +63,8 @@
 </section>
 <script src="world-map.js"></script>
 <script src="world-render.js"></script>
+<script src="world-balance.js"></script>
+<script src="combat-input.js"></script>
 <script src="scene-map.js"></script>
 <script src="scene.js"></script>
 <script src="coop.js"></script>
