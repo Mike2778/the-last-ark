@@ -13,7 +13,12 @@
   （45aea8a/5035500）；P1-1 JSON 截断 rename 后父目录 fsync、
   失败抛错（e92c1ab）；P1-2 SQLite 仅模块明确不可用才回退
   JSON、初始化失败显式报错不分裂（f3a2030）
-- 测试 npm test 19 文件 222 项全绿；双窗口 14/14（390×844
+- 第二次复审修复：P0 entryGate 校验 hp 有限/dead 布尔、
+  不完整玩家对象不读作存活（ae83ad2）；P1 applyAction 同过
+  死亡门、拒绝零副作用不消耗 actionId（cb2610b）；P1 tick
+  关键事件 appendEvents 整批原子提交（SQLite 事务/JSON
+  tmp+rename），第二条失败无部分事件、重启不重放（3868ebf）
+- 测试 npm test 19 文件 227 项全绿；双窗口 14/14（390×844
   模拟，非真机）；真双手机/HTTPS-WSS 未测。详见
   docs/demo-1.4b-report.md
 

@@ -3,7 +3,8 @@
 > 分支 `demo-1.4-b`（基线 `demo-1.0.1`），PR #10。
 > GPT 第五轮方案复审通过后按方案 §10 六步实施，每步独立 commit。
 > 未合并、未删分支、未进入 1.4-C。GPT 独立代码复审暂不通过后，
-> 已按 P0 + 2×P1 逐项修复并重新提交，等待再次复审。
+> 已按 P0 + 2×P1 逐项修复；第二次复审再提 P0 + 2×P1，
+> 亦已逐项修复并重新提交，等待再次复审。
 
 ## 实施内容
 
@@ -61,14 +62,22 @@
 | P1-1 JSON 截断持久化 | `truncateEvents` rename 后 fsync 父目录；rename/目录 fsync/日志损坏均抛错不报成功，临时文件清理；异常注入测试。归档后保留日志合法从 >1 开始，append/truncate 只校验内部连续性、load 仍校验快照边界 | `e92c1ab` |
 | P1-2 SQLite 静默回退 | `openStore` 仅 `node:sqlite` 明确不可用（未知内置模块/找不到该模块/无 DatabaseSync）才回退 JSON 并记录日志；损坏、权限、其他初始化错误抛 `SQLITE_INIT_FAILED`，不创建分裂 JSON 后端；注入与真实损坏文件测试 | `f3a2030` |
 
+## 第二次独立代码复审修复（2026-12-22）
+
+| 项 | 修复 | commit |
+|---|---|---|
+| P0 无效世界玩家对象 | `entryGate` 校验权威字段：`hp` 必须有限数值、`dead` 必须布尔，否则 `no-world-state`；`{}`/`{hp:100}`/`{dead:false}`/类型错误/NaN/Infinity 等夹具在 move/interact/fire/switchTarget/switchWeapon 全入口拒绝且零副作用 | `ae83ad2` |
+| P1 action 入口漏检 | `applyAction` 先过同一 `entryGate`（含 safePaused）：死亡/缺失/无效拒绝，不写 `processed`、不推进 `room.seq`、不改游戏状态、不持久化、不消耗 actionId；死亡玩家直接发 `action` 专项测试 | `cb2610b` |
+| P1 tick 事件批量原子性 | 新增 `store.appendEvents` 整批原子提交：整批先校验（结构/序号连续/批内 shot 唯一/与既有日志冲突），SQLite 单事务插入、失败回滚，JSON 整文件 tmp+fsync+rename+父目录 fsync 原子替换；`_worldTickRoom` 一次提交全部关键事件，失败恢复内存备份。双后端第二条事件失败注入（SQLite 触发器中断第二条插入、JSON rename 失败）均无部分事件；tick 批量失败后重启重放无部分状态、随后可整批提交 | `3868ebf` |
+
 ## 测试证据
 
-- 自动化：`npm test` 退出码 0，**19/19 测试文件、222 项全绿**
-  （含新增 `tests/coop-1.4b.test.js` 19 项：AI 状态机、咬击、
+- 自动化：`npm test` 退出码 0，**19/19 测试文件、227 项全绿**
+  （含新增 `tests/coop-1.4b.test.js` 24 项：AI 状态机、咬击、
   脱战回血、飞行体距离带/弹丸、死亡一次、迁移、开火幂等/
   跳号/冷却、击杀掉落一次、装甲弧面含角度环绕、威胁优先、
   SQLite+JSON 双后端日志损坏/边界/尾段、rooms 重启恢复、
-  死亡/安全暂停门、串行队列合并、复审 P0/P1-1/P1-2 专项；1.4-A 17 项回归全绿，
+  死亡/安全暂停门、串行队列合并、两轮复审 P0/P1 专项（字段校验、action 门、双后端批量原子/重启重放）；1.4-A 17 项回归全绿，
   增量字段白名单已纳入 enemies/projectiles/drops）。
 - 双窗口：`node scripts/coop-1.4b-browser-check.js` 退出码 0，
   **14/14 通过**（两独立 Chrome 进程、390×844 移动视口模拟，
