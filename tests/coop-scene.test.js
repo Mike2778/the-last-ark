@@ -81,11 +81,16 @@ async function main() {
      Injected clock: cumulative displacement must never exceed
      SPEED * real elapsed time (plus the one-message bank cap). */
   {
-    const mkPlayer = (x, y) => ({ pos: { x, y, dir: 'down', moving: false }, lastMoveAt: 0 });
+    const mkPlayer = (x, y) => ({ id: 'unit',
+      pos: { x, y, dir: 'down', moving: false }, lastMoveAt: 0 });
+    // 1.4-B entry gate requires authoritative world player state;
+    // unit fixtures must model a live world player explicitly.
+    const mkRoom = (status) => ({ status,
+      world: { players: { unit: { hp: 100, dead: false } } } });
     for (const status of ['lobby', 'paused', 'closed']) {
       const p = mkPlayer(368, 300);
       for (let i = 0; i < 20; i++) {
-        const r = Scene.applyMove({ status }, p, { dx: 1, dy: 0 }, 1000 + i * 70);
+        const r = Scene.applyMove(mkRoom(status), p, { dx: 1, dy: 0 }, 1000 + i * 70);
         assert.strictEqual(r.ok, false, status + ' must reject move');
       }
       assert.strictEqual(p.pos.x, 368, status + ' coordinates unchanged');
@@ -97,7 +102,7 @@ async function main() {
     const p = mkPlayer(200, 262);
     const t0 = 100000;
     for (let i = 0; i < 200; i++) {
-      Scene.applyMove({ status: 'playing' }, p, { dx: 1, dy: 0 }, t0 + i * 10);
+      Scene.applyMove(mkRoom('playing'), p, { dx: 1, dy: 0 }, t0 + i * 10);
     }
     const elapsedSec = 199 * 10 / 1000;
     const disp = p.pos.x - 200;
@@ -109,9 +114,9 @@ async function main() {
 
     // Burst: 100 msgs at the same instant after long idle.
     const q = mkPlayer(200, 262);
-    Scene.applyMove({ status: 'playing' }, q, { dx: 0, dy: 0 }, t0); // arm clock
+    Scene.applyMove(mkRoom('playing'), q, { dx: 0, dy: 0 }, t0); // arm clock
     for (let i = 0; i < 100; i++) {
-      Scene.applyMove({ status: 'playing' }, q, { dx: 1, dy: 0 }, t0 + 60000);
+      Scene.applyMove(mkRoom('playing'), q, { dx: 1, dy: 0 }, t0 + 60000);
     }
     assert.ok(q.pos.x - 200 <= Map.SPEED * Scene.MAX_DT_MS / 1000 + 0.001,
       'burst bank capped at one message: ' + (q.pos.x - 200).toFixed(1) + 'px');
@@ -123,13 +128,13 @@ async function main() {
         { dx: '1', dy: 0 }, { dx: null, dy: 0 }, {}, null,
         { x: 700, y: 500, dx: 0, dy: 0 }, { pos: { x: 1, y: 1 }, dx: 1, dy: 0 }]) {
       assert.strictEqual(
-        Scene.applyMove({ status: 'playing' }, z, bad, t0 + 5000).ok, false,
+        Scene.applyMove(mkRoom('playing'), z, bad, t0 + 5000).ok, false,
         'reject ' + JSON.stringify(bad));
     }
     assert.strictEqual(z.pos.x, 368);
     const huge = mkPlayer(200, 262);
-    Scene.applyMove({ status: 'playing' }, huge, { dx: 0, dy: 0 }, t0);
-    Scene.applyMove({ status: 'playing' }, huge, { dx: 1e9, dy: 1e9 }, t0 + 70);
+    Scene.applyMove(mkRoom('playing'), huge, { dx: 0, dy: 0 }, t0);
+    Scene.applyMove(mkRoom('playing'), huge, { dx: 1e9, dy: 1e9 }, t0 + 70);
     assert.ok(Math.hypot(huge.pos.x - 200, huge.pos.y - 262) <=
       Map.SPEED * 0.07 + 0.001, 'huge vector normalized to speed');
     ok('P1 unit: abnormal vectors + coordinate writes rejected/clamped');
@@ -137,13 +142,13 @@ async function main() {
     // Boundary + building collision under repeated pressure.
     const edge = mkPlayer(24, 300);
     for (let i = 0; i < 60; i++) {
-      Scene.applyMove({ status: 'playing' }, edge, { dx: -1, dy: 0 }, t0 + i * 70);
+      Scene.applyMove(mkRoom('playing'), edge, { dx: -1, dy: 0 }, t0 + i * 70);
     }
     assert.ok(edge.pos.x >= Map.PLAYER_RADIUS + 4 - 0.001 && !Map.collides(edge.pos.x, edge.pos.y),
       'stopped at map boundary x=' + edge.pos.x.toFixed(1));
     const wall = mkPlayer(416, 200);
     for (let i = 0; i < 60; i++) {
-      Scene.applyMove({ status: 'playing' }, wall, { dx: 0, dy: -1 }, t0 + i * 70);
+      Scene.applyMove(mkRoom('playing'), wall, { dx: 0, dy: -1 }, t0 + i * 70);
     }
     assert.ok(!Map.collides(wall.pos.x, wall.pos.y) && wall.pos.y > 160,
       'stopped at ark wall y=' + wall.pos.y.toFixed(1));
