@@ -2,7 +2,8 @@
 
 > 分支 `demo-1.4-b`（基线 `demo-1.0.1`），PR #10。
 > GPT 第五轮方案复审通过后按方案 §10 六步实施，每步独立 commit。
-> 未合并、未删分支、未进入 1.4-C。等待 GPT 独立代码复审。
+> 未合并、未删分支、未进入 1.4-C。GPT 独立代码复审暂不通过后，
+> 已按 P0 + 2×P1 逐项修复并重新提交，等待再次复审。
 
 ## 实施内容
 
@@ -52,14 +53,22 @@
 | 5 | 客户端渲染/触控/HUD | `f7354c0` |
 | 6 | 双窗口脚本/报告/CHANGELOG | 本 commit |
 
+## 独立代码复审修复（2026-12-22）
+
+| 项 | 修复 | commit |
+|---|---|---|
+| P0 死亡入口绕过 | `entryGate` 对 room/world/players 缺失或结构无效、玩家状态无效统一返回 `no-world-state`，不默认存活；移动/互动/fire/switchTarget/switchWeapon 全入口零副作用测试；旧场景单测夹具显式建模存活世界玩家 | `45aea8a` + `5035500` |
+| P1-1 JSON 截断持久化 | `truncateEvents` rename 后 fsync 父目录；rename/目录 fsync/日志损坏均抛错不报成功，临时文件清理；异常注入测试。归档后保留日志合法从 >1 开始，append/truncate 只校验内部连续性、load 仍校验快照边界 | `e92c1ab` |
+| P1-2 SQLite 静默回退 | `openStore` 仅 `node:sqlite` 明确不可用（未知内置模块/找不到该模块/无 DatabaseSync）才回退 JSON 并记录日志；损坏、权限、其他初始化错误抛 `SQLITE_INIT_FAILED`，不创建分裂 JSON 后端；注入与真实损坏文件测试 | `f3a2030` |
+
 ## 测试证据
 
-- 自动化：`npm test` 退出码 0，**19/19 测试文件、219 项全绿**
-  （含新增 `tests/coop-1.4b.test.js` 16 项：AI 状态机、咬击、
+- 自动化：`npm test` 退出码 0，**19/19 测试文件、222 项全绿**
+  （含新增 `tests/coop-1.4b.test.js` 19 项：AI 状态机、咬击、
   脱战回血、飞行体距离带/弹丸、死亡一次、迁移、开火幂等/
   跳号/冷却、击杀掉落一次、装甲弧面含角度环绕、威胁优先、
   SQLite+JSON 双后端日志损坏/边界/尾段、rooms 重启恢复、
-  死亡/安全暂停门、串行队列合并；1.4-A 17 项回归全绿，
+  死亡/安全暂停门、串行队列合并、复审 P0/P1-1/P1-2 专项；1.4-A 17 项回归全绿，
   增量字段白名单已纳入 enemies/projectiles/drops）。
 - 双窗口：`node scripts/coop-1.4b-browser-check.js` 退出码 0，
   **14/14 通过**（两独立 Chrome 进程、390×844 移动视口模拟，
