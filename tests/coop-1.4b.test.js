@@ -9,6 +9,7 @@ const assert = require('node:assert');
 const Map = require('../server/world-map.js');
 const Balance = require('../server/world-balance.js');
 const World = require('../server/world-core.js');
+const Combat = require('../server/combat.js');
 
 let passed = 0;
 function ok(name) { passed++; console.log('ok - ' + name); }
@@ -128,6 +129,96 @@ async function main() {
     assert.strictEqual(re.players.a.dead, true, 'dead not revived on load');
     assert.strictEqual(Object.keys(re.enemies).length, 8);
     ok('migration: old defaults, combat fields + dead preserved');
+  }
+
+  // --- §10 step 3: auto-aim + fire settlement ---
+  function combatWorld() {
+    const w = World.newWorld();
+    World.tick(w, 0.1, [{ id: 'a', x: 464, y: 230, online: true },
+                        { id: 'b', x: 500, y: 230, online: true }]);
+    // isolate: park all enemies far away, place one predator near a
+    for (const e of Object.values(w.enemies)) { e.x = 1400; e.y = 1000; }
+    const pred = Object.values(w.enemies).find((e) => e.type === 'predator');
+    pred.x = 600; pred.y = 230; pred.state = 'idle';
+    return { w, pred, posA: { id: 'a', x: 464, y: 230, online: true } };
+  }
+  {
+    const { w, pred, posA } = combatWorld();
+    Combat.refreshLocks(w, [posA]);
+    assert.strictEqual(w.players.a.lockEnemyId, pred.id);
+    const ammo0 = w.players.a.ammo.pistol;
+    let r = Combat.settleFire(w, 'a', { shotSeq: 1, weaponId: 'pistol' }, posA, () => 0.5);
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(w.players.a.ammo.pistol, ammo0 - 1);
+    assert.strictEqual(pred.hp, 28);
+    // duplicate replay: no double damage/ammo
+    r = Combat.settleFire(w, 'a', { shotSeq: 1, weaponId: 'pistol' }, posA, () => 0.5);
+    assert.strictEqual(r.duplicate, true);
+    assert.strictEqual(pred.hp, 28);
+    // gap rejected, not consumed; cooldown temporary reject same seq
+    r = Combat.settleFire(w, 'a', { shotSeq: 3, weaponId: 'pistol' }, posA, () => 0.5);
+    assert.strictEqual(r.reason, 'shot-seq-gap');
+    r = Combat.settleFire(w, 'a', { shotSeq: 2, weaponId: 'pistol' }, posA, () => 0.5);
+    assert.strictEqual(r.reason, 'cooldown');
+    assert.strictEqual(w.players.a.lastShotSeq, 1);
+    w.timeSec += 1;
+    r = Combat.settleFire(w, 'a', { shotSeq: 2, weaponId: 'pistol' }, posA, () => 0.5);
+    assert.strictEqual(r.ok, true, 'same seq succeeds after cooldown');
+    ok('fire: lock/hit/ammo, duplicate replay, gap+cooldown seq rules');
+  }
+  {
+    const { w, pred, posA } = combatWorld();
+    pred.hp = 10;
+    const r = Combat.settleFire(w, 'a', { shotSeq: 1, weaponId: 'pistol' }, posA, () => 0.1);
+    assert.strictEqual(r.record.killed, true);
+    assert.strictEqual(pred.state, 'dead');
+    assert.strictEqual(Object.keys(w.drops).length, 1);
+    const drop = Object.values(w.drops)[0];
+    assert.ok(drop.id.startsWith('drop-') && drop.sourceEnemyId === pred.id);
+    // second player same tick: target dead, no ammo spent
+    w.timeSec += 1;
+    const ammoB = w.players.b.ammo.pistol;
+    const r2 = Combat.settleFire(w, 'b', { shotSeq: 1, weaponId: 'pistol' },
+      { id: 'b', x: 500, y: 230, online: true }, () => 0.1);
+    assert.strictEqual(r2.ok, false);
+    assert.strictEqual(w.players.b.ammo.pistol, ammoB);
+    assert.strictEqual(Object.keys(w.drops).length, 1, 'drop only once');
+    ok('kill: death+drop once, second shooter not charged');
+  }
+  {
+    // armored front arc incl. angle wrap
+    const { w, posA } = combatWorld();
+    const arm = Object.values(w.enemies).find((e) => e.type === 'armored');
+    arm.x = 600; arm.y = 230; arm.state = 'idle';
+    arm.facing = Math.PI; // facing the player (west)
+    assert.strictEqual(Combat.damageFactor(arm, posA), 0.35);
+    assert.strictEqual(Combat.damageFactor(arm, { x: 700, y: 230 }), 1);
+    assert.strictEqual(Combat.damageFactor(arm, { x: 600, y: 330 }), 1);
+    arm.facing = 350 * Math.PI / 180;
+    const a10 = { x: arm.x + 100 * Math.cos(10 * Math.PI / 180),
+                  y: arm.y + 100 * Math.sin(10 * Math.PI / 180) };
+    assert.strictEqual(Combat.damageFactor(arm, a10), 0.35, 'wrap-around front');
+    ok('armored: front x0.35, side/back full, angle wrap');
+  }
+  {
+    // switch target/weapon + threat priority
+    const { w, pred, posA } = combatWorld();
+    const pred2 = Object.values(w.enemies)
+      .filter((e) => e.type === 'predator')[1];
+    pred2.x = 650; pred2.y = 230; pred2.state = 'chase'; pred2.targetId = 'a';
+    Combat.refreshLocks(w, [posA]);
+    assert.strictEqual(w.players.a.lockEnemyId, pred2.id, 'threat first');
+    const sw = Combat.switchTarget(w, 'a', posA);
+    assert.strictEqual(sw.ok, true);
+    assert.notStrictEqual(w.players.a.lockEnemyId, pred2.id);
+    const wpn = Combat.switchWeapon(w, 'a', 'rifle', posA);
+    assert.strictEqual(wpn.ok, true);
+    const r = Combat.settleFire(w, 'a', { shotSeq: 1, weaponId: 'rifle' }, posA, () => 0.5);
+    assert.strictEqual(r.reason, 'cooldown', 'switch common cooldown');
+    w.timeSec += 1;
+    assert.strictEqual(Combat.settleFire(w, 'a',
+      { shotSeq: 1, weaponId: 'rifle' }, posA, () => 0.5).ok, true);
+    ok('aim: threat priority, switch target/weapon, common cooldown');
   }
 
   console.log('\n' + passed + ' checks passed (coop-1.4b)');
