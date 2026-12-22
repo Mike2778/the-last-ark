@@ -276,6 +276,51 @@ async function main() {
     store.close();
     ok('event log json: unterminated tail truncated, not corruption');
   }
+  {
+    // P1-1: JSON truncate rename + parent-dir fsync; injected
+    // failures must throw (never report success) and rename failure
+    // leaves the original log intact.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    store.appendEvent('R3', { eventSeq: 1, type: 'shot', playerId: 'a', shotSeq: 1 });
+    store.appendEvent('R3', { eventSeq: 2, type: 'shot', playerId: 'a', shotSeq: 2 });
+    const realRename = fs.renameSync;
+    fs.renameSync = () => { throw Object.assign(new Error('injected rename'),
+      { code: 'EIO' }); };
+    try {
+      assert.throws(() => store.truncateEvents('R3', 1), /injected rename/);
+    } finally { fs.renameSync = realRename; }
+    assert.deepStrictEqual(
+      store.loadEvents('R3', 0).events.map((e) => e.eventSeq), [1, 2],
+      'rename failure keeps original events');
+    assert.strictEqual(fs.existsSync(store._eventFile('R3') + '.tmp'), false,
+      'temp file cleaned after failure');
+    const realFsync = fs.fsyncSync;
+    let fsyncCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      if (fsyncCalls === 2) {
+        throw Object.assign(new Error('injected dir fsync'), { code: 'EIO' });
+      }
+      return realFsync(fd);
+    };
+    try {
+      assert.throws(() => store.truncateEvents('R3', 1),
+        /injected dir fsync/, 'parent-dir fsync failure is reported');
+    } finally { fs.fsyncSync = realFsync; }
+    assert.strictEqual(fsyncCalls, 2, 'tmp file then parent directory fsynced');
+    // Healthy path still truncates and is readable afterwards.
+    store.truncateEvents('R3', 1);
+    assert.deepStrictEqual(
+      store.loadEvents('R3', 1).events.map((e) => e.eventSeq), [2]);
+    // Retained log legally starts above 1 after archival: appending
+    // the next event must not be misread as a sequence gap.
+    store.appendEvent('R3', { eventSeq: 3, type: 'shot', playerId: 'a', shotSeq: 3 });
+    assert.deepStrictEqual(
+      store.loadEvents('R3', 1).events.map((e) => e.eventSeq), [2, 3]);
+    store.close();
+    ok('P1-1 truncate: rename+dir fsync, injected failures throw, original kept');
+  }
   function playingRoom(store) {
     const manager = new RoomManager(store);
     const { room, player } = manager.createRoom('Alice');

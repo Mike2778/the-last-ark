@@ -17,10 +17,11 @@ function lineCrc(eventSeq,type,payload){
 class LogCorruptError extends Error{
   constructor(info){super('event log corrupt: '+(info&&info.failureType));
     this.code='LOG_CORRUPT';this.info=info||{};}}
-function validateSequence(events,boundary){
+function validateSequence(events,boundary,checkBoundary=true){
   for(let i=1;i<events.length;i++){
     if(events[i].eventSeq!==events[i-1].eventSeq+1){
       return{failureType:'seq-gap',corruptEventSeq:events[i].eventSeq,snapshotBoundary:boundary};}}
+  if(!checkBoundary)return null;
   const after=events.filter(e=>e.eventSeq>boundary);
   if(after.length&&after[0].eventSeq!==boundary+1){
     return{failureType:'seq-gap',corruptEventSeq:after[0].eventSeq,snapshotBoundary:boundary};}
@@ -89,7 +90,7 @@ function openJson(dbPath){
   let map={};try{map=JSON.parse(fs.readFileSync(file,'utf8'));}catch(err){map={};}
   const flush=()=>{const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(map));fs.renameSync(tmp,file);};
   const eventFile=code=>path.join(eventsDir,String(code).replace(/[^A-Za-z0-9_-]/g,'_')+'.ndjson');
-  function readRaw(code,boundary){
+  function readRaw(code,boundary,checkBoundary=true){
     const f=eventFile(code);
     if(!fs.existsSync(f))return{events:[],corrupt:null};
     const raw=fs.readFileSync(f,'utf8');let body=raw;
@@ -108,7 +109,7 @@ function openJson(dbPath){
           corruptEventSeq:Number.isInteger(rec.eventSeq)?rec.eventSeq:null,
           snapshotBoundary:boundary}};}
       events.push(Object.assign({},rec.payload,{eventSeq:rec.eventSeq,type:rec.type}));}
-    const bad=validateSequence(events,boundary);
+    const bad=validateSequence(events,boundary,checkBoundary);
     if(bad)return{events:[],corrupt:bad};
     return{events,corrupt:null};}
   function preserveCorrupt(code){const f=eventFile(code);
@@ -118,7 +119,7 @@ function openJson(dbPath){
     upsert(code,data){map[code]=data;flush();},
     remove(code){delete map[code];flush();try{fs.unlinkSync(eventFile(code));}catch(e){}},
     appendEvent(code,event){
-      const{events,corrupt}=readRaw(code,0);
+      const{events,corrupt}=readRaw(code,0,false);
       if(corrupt){preserveCorrupt(code);throw new LogCorruptError(corrupt);}
       const existing=events.find(e=>e.eventSeq===event.eventSeq||
         (event.playerId&&e.playerId===event.playerId&&e.shotSeq===event.shotSeq));
@@ -140,16 +141,28 @@ function openJson(dbPath){
       if(corrupt){preserveCorrupt(code);return{events:[],corrupt};}
       return{events:events.filter(e=>e.eventSeq>boundary),all:events,corrupt:null};},
     truncateEvents(code,upto){
-      const{events,corrupt}=readRaw(code,0);if(corrupt)return;
+      const{events,corrupt}=readRaw(code,0,false);
+      if(corrupt){preserveCorrupt(code);throw new LogCorruptError(corrupt);}
       const keep=events.filter(e=>e.eventSeq>upto);
       const f=eventFile(code),tmp=f+'.tmp';
       const body=keep.map(e=>{const payload=Object.assign({},e);
         delete payload.eventSeq;delete payload.type;
         return JSON.stringify({eventSeq:e.eventSeq,type:e.type,payload,
           crc:lineCrc(e.eventSeq,e.type,payload)});}).join('\n');
-      fs.writeFileSync(tmp,body?body+'\n':'');
-      const fd=fs.openSync(tmp,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-      fs.renameSync(tmp,f);},
+      try{
+        fs.writeFileSync(tmp,body?body+'\n':'');
+        const fd=fs.openSync(tmp,'r');
+        try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+        fs.renameSync(tmp,f);
+        // The rename itself is only durable once the parent
+        // directory is fsynced; any failure above or here throws,
+        // so callers never see a false truncate success.
+        const dfd=fs.openSync(path.dirname(f),'r');
+        try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}
+      }catch(e){
+        try{fs.unlinkSync(tmp);}catch(err){}
+        throw e;
+      }},
     close(){},_eventFile:eventFile};}
 
 function openStore(dbPath,opts){
