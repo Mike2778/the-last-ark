@@ -483,7 +483,12 @@ class RoomManager {
     const events = World.tick(room.world, dtSec, positions);
     const critical = events.filter((e) => Number.isInteger(e.eventSeq));
     try {
-      for (const ev of critical) this.store.appendEvent(room.code, ev);
+      // All critical events of this tick commit atomically
+      // (SQLite transaction / JSON atomic replace): a failure on
+      // any event leaves none of them in the log, so restoring
+      // the in-memory backup cannot diverge from the log and a
+      // restart never replays a partial tick.
+      if (critical.length) this.store.appendEvents(room.code, critical);
     } catch (e) {
       room.world = backup;
       if (e.code === 'LOG_CORRUPT') this._enterSafePaused(room, e.info);

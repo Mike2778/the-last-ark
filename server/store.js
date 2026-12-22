@@ -1,7 +1,10 @@
 'use strict';
 /* Room persistence + Demo 1.4-B event log (plan §6.3).
    Primary: node:sqlite. Fallback: JSON + NDJSON append/fsync.
-   Identical semantics: appendEvent/loadEvents/truncateEvents.
+   Identical semantics: appendEvent/appendEvents/loadEvents/truncateEvents.
+   appendEvents is atomic per batch (SQLite transaction; JSON
+   whole-file tmp+rename), so a tick's critical events commit
+   all-or-nothing and a failed batch leaves no partial events.
    SQLite checksum SHA-256 over [code,event_seq,player_id,shot_seq,payload].
    JSON crc truncated SHA-256 over [eventSeq,type,payload]; only a
    tail without trailing newline may be truncated as interrupted
@@ -27,6 +30,21 @@ function validateSequence(events,boundary,checkBoundary=true){
     return{failureType:'seq-gap',corruptEventSeq:after[0].eventSeq,snapshotBoundary:boundary};}
   return null;}
 
+function validateBatch(events){
+  if(!Array.isArray(events))throw new Error('event batch must be an array');
+  const shots=new Set();
+  for(let i=0;i<events.length;i++){
+    const e=events[i];
+    if(!e||typeof e!=='object'||Array.isArray(e)||
+       !Number.isInteger(e.eventSeq)||e.eventSeq<1||
+       typeof e.type!=='string'||!e.type){
+      throw new Error('invalid event in batch at index '+i);}
+    if(i&&e.eventSeq!==events[i-1].eventSeq+1){
+      throw new Error('event batch seqs must be consecutive');}
+    if(e.playerId!=null&&Number.isInteger(e.shotSeq)){
+      const k=e.playerId+':'+e.shotSeq;
+      if(shots.has(k))throw new Error('duplicate shot in event batch');
+      shots.add(k);}}}
 function sqliteModuleUnavailable(e){
   if(!e)return false;
   if(e.code==='ERR_UNKNOWN_BUILTIN_MODULE')return true;
@@ -70,21 +88,32 @@ function openSqlite(dbPath,loadSqlite){
     loadAll(){return all.all().map(r=>({code:r.code,data:JSON.parse(r.data)}));},
     upsert(code,data){up.run(code,JSON.stringify(data),Date.now());},
     remove(code){del.run(code);delEvents.run(code);},
-    appendEvent(code,event){
-      const playerId=event.playerId||null;
-      const shotSeq=Number.isInteger(event.shotSeq)?event.shotSeq:null;
-      const existing=bySeq.get(code,event.eventSeq)||
-        (playerId!=null&&shotSeq!=null?byShot.get(code,playerId,shotSeq):null);
-      if(existing){const ev=rowToEvent(existing,0);
-        if(ev.eventSeq===event.eventSeq&&ev.type===event.type)return ev;
-        throw new LogCorruptError({failureType:'duplicate-conflict',corruptEventSeq:event.eventSeq,snapshotBoundary:0});}
-      const payloadObj=Object.assign({},event);delete payloadObj.eventSeq;delete payloadObj.type;
-      const payload=JSON.stringify({type:event.type,payload:payloadObj});
-      const checksum=eventChecksum(code,event.eventSeq,playerId,shotSeq,payload);
-      db.exec('BEGIN');
-      try{ins.run(code,event.eventSeq,playerId,shotSeq,payload,checksum);db.exec('COMMIT');}
-      catch(e){try{db.exec('ROLLBACK');}catch(err){}throw e;}
-      return event;},
+    appendEvent(code,event){return this.appendEvents(code,[event])[0];},
+    appendEvents(code,events){
+      validateBatch(events);
+      if(!events.length)return[];
+      // Resolve duplicates/conflicts for the WHOLE batch before
+      // inserting anything, then insert the rest in one
+      // transaction: a failure on any event (e.g. the second)
+      // rolls back every event of this batch.
+      const pending=[];
+      for(const event of events){
+        const playerId=event.playerId||null;
+        const shotSeq=Number.isInteger(event.shotSeq)?event.shotSeq:null;
+        const existing=bySeq.get(code,event.eventSeq)||
+          (playerId!=null&&shotSeq!=null?byShot.get(code,playerId,shotSeq):null);
+        if(existing){const ev=rowToEvent(existing,0);
+          if(ev.eventSeq===event.eventSeq&&ev.type===event.type)continue;
+          throw new LogCorruptError({failureType:'duplicate-conflict',corruptEventSeq:event.eventSeq,snapshotBoundary:0});}
+        const payloadObj=Object.assign({},event);delete payloadObj.eventSeq;delete payloadObj.type;
+        const payload=JSON.stringify({type:event.type,payload:payloadObj});
+        pending.push([code,event.eventSeq,playerId,shotSeq,payload,
+          eventChecksum(code,event.eventSeq,playerId,shotSeq,payload)]);}
+      if(pending.length){
+        db.exec('BEGIN');
+        try{for(const row of pending)ins.run(...row);db.exec('COMMIT');}
+        catch(e){try{db.exec('ROLLBACK');}catch(err){}throw e;}}
+      return events;},
     loadEvents(code,boundary){boundary=boundary||0;let events;
       try{events=allEvents.all(code).map(r=>rowToEvent(r,boundary));}
       catch(e){if(e.code==='LOG_CORRUPT')return{events:[],corrupt:e.info};throw e;}
@@ -127,28 +156,50 @@ function openJson(dbPath){
     return{events,corrupt:null};}
   function preserveCorrupt(code){const f=eventFile(code);
     if(fs.existsSync(f)){try{fs.copyFileSync(f,f+'.corrupt-'+Date.now());}catch(e){}}}
+  // Atomic whole-log replace: tmp file + fsync + rename + parent
+  // dir fsync. Either the old log or the complete new log is
+  // visible after a crash/failure, never a partial batch. Any
+  // failure throws and leaves the original file untouched.
+  function writeAllAtomic(code,events){
+    const f=eventFile(code),tmp=f+'.tmp';
+    const body=events.map(e=>{const payload=Object.assign({},e);
+      delete payload.eventSeq;delete payload.type;
+      return JSON.stringify({eventSeq:e.eventSeq,type:e.type,payload,
+        crc:lineCrc(e.eventSeq,e.type,payload)});}).join('\n');
+    try{
+      fs.writeFileSync(tmp,body?body+'\n':'');
+      const fd=fs.openSync(tmp,'r');
+      try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      fs.renameSync(tmp,f);
+      const dfd=fs.openSync(path.dirname(f),'r');
+      try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}
+    }catch(e){
+      try{fs.unlinkSync(tmp);}catch(err){}
+      throw e;}}
   return{kind:'json-fallback',dbPath,eventsDir,
     loadAll(){return Object.keys(map).map(code=>({code,data:map[code]}));},
     upsert(code,data){map[code]=data;flush();},
     remove(code){delete map[code];flush();try{fs.unlinkSync(eventFile(code));}catch(e){}},
-    appendEvent(code,event){
+    appendEvent(code,event){return this.appendEvents(code,[event])[0];},
+    appendEvents(code,batch){
+      validateBatch(batch);
+      if(!batch.length)return[];
       const{events,corrupt}=readRaw(code,0,false);
       if(corrupt){preserveCorrupt(code);throw new LogCorruptError(corrupt);}
-      const existing=events.find(e=>e.eventSeq===event.eventSeq||
-        (event.playerId&&e.playerId===event.playerId&&e.shotSeq===event.shotSeq));
-      if(existing){
-        if(existing.eventSeq===event.eventSeq&&existing.type===event.type)return existing;
-        throw new LogCorruptError({failureType:'duplicate-conflict',corruptEventSeq:event.eventSeq,snapshotBoundary:0});}
-      const payload=Object.assign({},event);delete payload.eventSeq;delete payload.type;
-      const rec={eventSeq:event.eventSeq,type:event.type,payload,
-        crc:lineCrc(event.eventSeq,event.type,payload)};
-      const f=eventFile(code);const isNew=!fs.existsSync(f);
-      const fd=fs.openSync(f,'a');
-      try{fs.writeSync(fd,JSON.stringify(rec)+'\n');fs.fsyncSync(fd);}
-      finally{fs.closeSync(fd);}
-      if(isNew){const dfd=fs.openSync(eventsDir,'r');
-        try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}}
-      return event;},
+      // Validate the whole batch against the existing log before
+      // writing anything, then commit old+new in one atomic
+      // replace: a bad/failing second event leaves no trace of
+      // the first.
+      const pending=[];
+      for(const event of batch){
+        const existing=events.find(e=>e.eventSeq===event.eventSeq||
+          (event.playerId&&e.playerId===event.playerId&&e.shotSeq===event.shotSeq));
+        if(existing){
+          if(existing.eventSeq===event.eventSeq&&existing.type===event.type)continue;
+          throw new LogCorruptError({failureType:'duplicate-conflict',corruptEventSeq:event.eventSeq,snapshotBoundary:0});}
+        pending.push(event);}
+      if(pending.length)writeAllAtomic(code,events.concat(pending));
+      return batch;},
     loadEvents(code,boundary){boundary=boundary||0;
       const{events,corrupt}=readRaw(code,boundary);
       if(corrupt){preserveCorrupt(code);return{events:[],corrupt};}
@@ -156,26 +207,7 @@ function openJson(dbPath){
     truncateEvents(code,upto){
       const{events,corrupt}=readRaw(code,0,false);
       if(corrupt){preserveCorrupt(code);throw new LogCorruptError(corrupt);}
-      const keep=events.filter(e=>e.eventSeq>upto);
-      const f=eventFile(code),tmp=f+'.tmp';
-      const body=keep.map(e=>{const payload=Object.assign({},e);
-        delete payload.eventSeq;delete payload.type;
-        return JSON.stringify({eventSeq:e.eventSeq,type:e.type,payload,
-          crc:lineCrc(e.eventSeq,e.type,payload)});}).join('\n');
-      try{
-        fs.writeFileSync(tmp,body?body+'\n':'');
-        const fd=fs.openSync(tmp,'r');
-        try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-        fs.renameSync(tmp,f);
-        // The rename itself is only durable once the parent
-        // directory is fsynced; any failure above or here throws,
-        // so callers never see a false truncate success.
-        const dfd=fs.openSync(path.dirname(f),'r');
-        try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}
-      }catch(e){
-        try{fs.unlinkSync(tmp);}catch(err){}
-        throw e;
-      }},
+      writeAllAtomic(code,events.filter(e=>e.eventSeq>upto));},
     close(){},_eventFile:eventFile};}
 
 function openStore(dbPath,opts){

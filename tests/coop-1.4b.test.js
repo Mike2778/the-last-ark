@@ -584,6 +584,127 @@ async function main() {
     store.close();
     ok('serial queue: timer enqueues only, ticks coalesce');
   }
+  {
+    // P1: one tick's critical events commit all-or-nothing on
+    // both backends; a failing second event leaves no partial
+    // batch in the log.
+    for (const forceJson of [false, true]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+      const store = openStore(path.join(dir, 'rooms.db'), { forceJson });
+      const kind = store.kind;
+      store.appendEvents('B1', [
+        { eventSeq: 1, type: 'discovered', pointId: 'x' },
+        { eventSeq: 2, type: 'checkpoint', pointId: 'x' }]);
+      assert.deepStrictEqual(
+        store.loadEvents('B1', 0).events.map((e) => e.eventSeq), [1, 2], kind);
+      // Second event invalid/conflicting -> first must not land.
+      assert.throws(() => store.appendEvents('B1', [
+        { eventSeq: 3, type: 'discovered', pointId: 'y' },
+        { eventSeq: 2, type: 'checkpoint', pointId: 'y' }]), /consecutive/, kind);
+      assert.throws(() => store.appendEvents('B1', [
+        { eventSeq: 3, type: 'discovered', pointId: 'y' },
+        { eventSeq: 4, type: '' }]), /invalid event/, kind);
+      assert.deepStrictEqual(
+        store.loadEvents('B1', 0).events.map((e) => e.eventSeq), [1, 2],
+        kind + ' rejected batch left nothing');
+      if (kind === 'sqlite') {
+        // Force the SECOND insert to fail inside the transaction.
+        store._db.exec('CREATE TRIGGER fail_seq4 BEFORE INSERT ON ' +
+          "room_events WHEN NEW.event_seq=4 BEGIN " +
+          "SELECT RAISE(ABORT,'injected second-event failure'); END");
+        assert.throws(() => store.appendEvents('B1', [
+          { eventSeq: 3, type: 'discovered', pointId: 'y' },
+          { eventSeq: 4, type: 'checkpoint', pointId: 'y' }]),
+          /injected second-event/, kind);
+        store._db.exec('DROP TRIGGER fail_seq4');
+      } else {
+        // Force the atomic commit (rename) to fail.
+        const realRename = fs.renameSync;
+        fs.renameSync = () => { throw Object.assign(
+          new Error('injected batch rename'), { code: 'EIO' }); };
+        try {
+          assert.throws(() => store.appendEvents('B1', [
+            { eventSeq: 3, type: 'discovered', pointId: 'y' },
+            { eventSeq: 4, type: 'checkpoint', pointId: 'y' }]),
+            /injected batch rename/, kind);
+        } finally { fs.renameSync = realRename; }
+      }
+      assert.deepStrictEqual(
+        store.loadEvents('B1', 0).events.map((e) => e.eventSeq), [1, 2],
+        kind + ' failed batch rolled back fully');
+      // Healthy batch still commits after the failure.
+      store.appendEvents('B1', [
+        { eventSeq: 3, type: 'discovered', pointId: 'y' },
+        { eventSeq: 4, type: 'checkpoint', pointId: 'y' }]);
+      assert.deepStrictEqual(
+        store.loadEvents('B1', 0).events.map((e) => e.eventSeq),
+        [1, 2, 3, 4], kind);
+      store.close();
+      ok('P1 batch atomicity ' + kind +
+        ': second-event failure leaves no partial batch');
+    }
+  }
+  {
+    // P1 rooms level: a tick producing two critical events whose
+    // batch commit fails restores memory, writes nothing, and a
+    // restart replays nothing from that tick.
+    for (const forceJson of [false, true]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+      const store = openStore(path.join(dir, 'rooms.db'), { forceJson });
+      const { manager, room, a } = playingRoom(store);
+      const point = Map.pointById('ruin-safe-room');
+      a.pos = { x: point.x, y: point.y };
+      room.players[1].pos = { x: point.x, y: point.y };
+      const worldBefore = JSON.stringify(room.world);
+      const realAppend = store.appendEvents.bind(store);
+      let batchSize = 0;
+      store.appendEvents = (code, events) => {
+        batchSize = events.length;
+        // Simulate the second event failing mid-commit: the real
+        // backends guarantee nothing lands (proven above); here
+        // verify rooms treats the batch as one unit.
+        throw Object.assign(new Error('injected tick batch failure'),
+          { code: 'EIO' });
+      };
+      const r = manager._worldTickRoom(room, 0.1, Date.now());
+      assert.ok(batchSize >= 2,
+        store.kind + ' tick produced discovered+checkpoint batch');
+      assert.deepStrictEqual(r.events, []);
+      assert.strictEqual(JSON.stringify(room.world), worldBefore,
+        store.kind + ' memory restored to pre-tick');
+      assert.deepStrictEqual(store.loadEvents(room.code, 0).events, [],
+        store.kind + ' no partial tick events in log');
+      store.appendEvents = realAppend;
+      // Restart from disk: replay sees no partial tick.
+      store.close();
+      const store2 = openStore(path.join(dir, 'rooms.db'), { forceJson });
+      const manager2 = new RoomManager(store2);
+      const room2 = manager2.rooms.get(room.code);
+      assert.strictEqual(room2.world.eventSeq, 0, store2.kind);
+      assert.deepStrictEqual(room2.world.discovered, {}, store2.kind);
+      assert.strictEqual(room2.safePaused, null, store2.kind);
+      // The same tick can now commit cleanly as one batch.
+      room2.players.forEach((pl) => { pl.online = true; });
+      room2.status = 'playing';
+      room2.players[0].pos = { x: point.x, y: point.y };
+      room2.players[1].pos = { x: point.x, y: point.y };
+      const r2 = manager2._worldTickRoom(room2, 0.1, Date.now());
+      const committed =
+        r2.events.filter((e) => Number.isInteger(e.eventSeq));
+      assert.ok(committed.length >= 2, store2.kind);
+      // Snapshot archiving may truncate the log afterwards; the
+      // committed batch is reflected in world seq + discovery.
+      assert.strictEqual(room2.world.eventSeq,
+        committed[committed.length - 1].eventSeq, store2.kind);
+      assert.ok(room2.world.discovered[point.id], store2.kind);
+      assert.strictEqual(
+        store2.loadEvents(room.code, room2.world.lastAppliedEventSeq)
+          .corrupt, null, store2.kind);
+      store2.close();
+      ok('P1 tick batch ' + store2.kind +
+        ': failure restores memory, restart replays nothing partial');
+    }
+  }
 
   console.log('\n' + passed + ' checks passed (coop-1.4b)');
 }
