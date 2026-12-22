@@ -416,10 +416,13 @@ class RoomManager {
         return { result: { ok: false, reason: 'forged-field', field: k } };
       }
     }
-    const gate = Combat.entryGate(room, player.id);
-    if (gate) return { result: { ok: false, reason: gate,
-      lastShotSeq: room.world.players[player.id]
-        ? room.world.players[player.id].lastShotSeq : 0 } };
+    const gate = Combat.entryGate(room, player && player.id);
+    if (gate) {
+      const wp = Combat.worldPlayer(room, player && player.id);
+      return { result: { ok: false, reason: gate,
+        lastShotSeq: wp && Number.isInteger(wp.lastShotSeq)
+          ? wp.lastShotSeq : 0 } };
+    }
     if (room.status !== 'playing') {
       return { result: { ok: false, reason: 'not-playing',
         status: room.status } };

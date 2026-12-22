@@ -360,6 +360,57 @@ async function main() {
     ok('gates: dead/missing/safe-paused reject move+interact+fire, no side effects');
   }
   {
+    // P0 code-review fix: missing/invalid world structure must never
+    // default to alive at any entry point, and rejection is inert.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const { manager, room, a } = playingRoom(store);
+    const world0 = room.world;
+    const players0 = world0.players;
+    const wp0 = players0[a.id];
+    wp0.lockEnemyId = 'enemy-keep';
+    const variants = [
+      ['room missing', null],
+      ['world missing', { ...room, world: undefined }],
+      ['world invalid', { ...room, world: [] }],
+      ['players missing', { ...room, world: { ...world0, players: undefined } }],
+      ['players invalid', { ...room, world: { ...world0, players: [] } }],
+      ['player state invalid',
+        { ...room, world: { ...world0, players: { [a.id]: 'alive' } } }],
+    ];
+    for (const [name, badRoom] of variants) {
+      const posBefore = { ...a.pos };
+      const moveAtBefore = a.lastMoveAt;
+      const wpBefore = JSON.stringify(wp0);
+      assert.strictEqual(Combat.entryGate(badRoom, a.id),
+        'no-world-state', name);
+      assert.strictEqual(
+        Scene.applyMove(badRoom, a, { dx: 1, dy: 0 }, Date.now() + 1000).reason,
+        'no-world-state', name + ' move');
+      assert.strictEqual(
+        Scene.applyInteract(manager, badRoom, a,
+          { facilityId: 'solar', actionId: 'bad-world' }).reason,
+        'no-world-state', name + ' interact');
+      for (const msg of [
+        { type: 'fire', shotSeq: 1, weaponId: 'pistol' },
+        { type: 'switchTarget' },
+        { type: 'switchWeapon', weaponId: 'rifle' },
+      ]) {
+        const r = manager.applyCombat(badRoom, a, msg);
+        assert.strictEqual(r.result.reason, 'no-world-state',
+          name + ' ' + msg.type);
+        assert.strictEqual(r.result.lastShotSeq, 0,
+          name + ' ' + msg.type + ' reports no consumed seq');
+      }
+      assert.deepStrictEqual({ ...a.pos }, posBefore, name + ' pos inert');
+      assert.strictEqual(a.lastMoveAt, moveAtBefore, name + ' budget inert');
+      assert.strictEqual(JSON.stringify(wp0), wpBefore,
+        name + ' ammo/lock/weapon/seq inert');
+    }
+    store.close();
+    ok('P0 gate: room/world/players missing or invalid reject all entries inertly');
+  }
+  {
     // serial queue: worldTickAll enqueues only, no sync mutation
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
     const store = openStore(path.join(dir, 'rooms.db'));

@@ -15,13 +15,19 @@ function worldPlayer(room, playerId) {
    §6.3 P0-4): safePaused first, then authoritative dead from
    room.world.players[player.id]; missing world state = safe reject.
    Returns a reason string or null. No state is modified here. */
+function isRecord(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
 function entryGate(room, playerId) {
-  if (room && room.safePaused) return 'log-corrupt-safe-pause';
-  if (room && room.world) {
-    const wp = worldPlayer(room, playerId);
-    if (!wp) return 'no-world-player';
-    if (wp.dead || wp.hp <= 0) return 'player-dead';
+  if (isRecord(room) && room.safePaused) return 'log-corrupt-safe-pause';
+  if (!isRecord(room) || !isRecord(room.world) ||
+      !isRecord(room.world.players)) {
+    return 'no-world-state';
   }
+  const wp = worldPlayer(room, playerId);
+  if (!wp) return 'no-world-player';
+  if (!isRecord(wp)) return 'no-world-state';
+  if (wp.dead || wp.hp <= 0) return 'player-dead';
   return null;
 }
 function candidates(world, playerId, pos) {
