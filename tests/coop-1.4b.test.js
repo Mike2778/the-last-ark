@@ -10,6 +10,9 @@ const Map = require('../server/world-map.js');
 const Balance = require('../server/world-balance.js');
 const World = require('../server/world-core.js');
 const Combat = require('../server/combat.js');
+const Scene = require('../server/scene.js');
+const { openStore } = require('../server/store.js');
+const { RoomManager } = require('../server/rooms.js');
 
 let passed = 0;
 function ok(name) { passed++; console.log('ok - ' + name); }
@@ -219,6 +222,160 @@ async function main() {
     assert.strictEqual(Combat.settleFire(w, 'a',
       { shotSeq: 1, weaponId: 'rifle' }, posA, () => 0.5).ok, true);
     ok('aim: threat priority, switch target/weapon, common cooldown');
+  }
+
+  // --- §10 step 4: event log both backends + rooms + safe-paused ---
+  for (const forceJson of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const dbPath = path.join(dir, 'rooms.db');
+    let store = openStore(dbPath, { forceJson });
+    const kind = store.kind;
+    store.appendEvent('ROOM1', { eventSeq: 1, type: 'shot', playerId: 'a',
+      shotSeq: 1, weaponId: 'pistol', ammoAfter: 59 });
+    store.appendEvent('ROOM1', { eventSeq: 2, type: 'shot', playerId: 'a',
+      shotSeq: 2, weaponId: 'pistol', ammoAfter: 58 });
+    // duplicate append returns existing, no double write
+    store.appendEvent('ROOM1', { eventSeq: 2, type: 'shot', playerId: 'a',
+      shotSeq: 2, weaponId: 'pistol', ammoAfter: 58 });
+    let loaded = store.loadEvents('ROOM1', 0);
+    assert.strictEqual(loaded.corrupt, null, kind);
+    assert.strictEqual(loaded.events.length, 2, kind);
+    // boundary: archived <=1 truncated, retained from 2 is legal
+    store.truncateEvents('ROOM1', 1);
+    loaded = store.loadEvents('ROOM1', 1);
+    assert.strictEqual(loaded.corrupt, null, kind + ' archive boundary');
+    assert.deepStrictEqual(loaded.events.map((e) => e.eventSeq), [2]);
+    store.close();
+    // corrupt the retained (last, confirmed) record -> safe pause data
+    store = openStore(dbPath, { forceJson });
+    if (kind === 'sqlite') {
+      store._db.prepare("UPDATE room_events SET payload='{}' WHERE code='ROOM1'")
+        .run();
+    } else {
+      const f = store._eventFile('ROOM1');
+      const lines = fs.readFileSync(f, 'utf8').trim().split('\n');
+      const rec = JSON.parse(lines[lines.length - 1]);
+      rec.payload.ammoAfter = 999; // crc now wrong, newline-terminated
+      lines[lines.length - 1] = JSON.stringify(rec);
+      fs.writeFileSync(f, lines.join('\n') + '\n');
+    }
+    loaded = store.loadEvents('ROOM1', 1);
+    assert.ok(loaded.corrupt, kind + ' last confirmed record corrupt detected');
+    store.close();
+    ok('event log ' + kind + ': append/dup/boundary/corrupt-last-record');
+  }
+  {
+    // JSON unterminated tail = interrupted write, truncated safely
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    store.appendEvent('R2', { eventSeq: 1, type: 'discovered', pointId: 'x' });
+    fs.appendFileSync(store._eventFile('R2'), '{"eventSeq":2,"type":"shot"');
+    const loaded = store.loadEvents('R2', 0);
+    assert.strictEqual(loaded.corrupt, null);
+    assert.strictEqual(loaded.events.length, 1);
+    store.close();
+    ok('event log json: unterminated tail truncated, not corruption');
+  }
+  function playingRoom(store) {
+    const manager = new RoomManager(store);
+    const { room, player } = manager.createRoom('Alice');
+    const joined = manager.joinRoom(room.code, 'Bob');
+    room.players.forEach((pl) => { pl.online = true; pl.ready = true; });
+    room.status = 'playing';
+    return { manager, room, a: room.players[0], b: room.players[1] };
+  }
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'));
+    const { manager, room, a, b } = playingRoom(store);
+    // place a predator in front of a
+    await room.enqueue(() => manager._worldTickRoom(room, 0.1, Date.now()));
+    {
+        const pred = Object.values(room.world.enemies)
+          .find((e) => e.type === 'predator');
+        pred.x = a.pos.x + 120; pred.y = a.pos.y; pred.state = 'idle';
+        for (const e of Object.values(room.world.enemies)) {
+          if (e !== pred) { e.x = 1400; e.y = 1000; }
+        }
+        const fire = () => room.enqueue(() => manager.applyCombat(room, a,
+          { type: 'fire', shotSeq: 1, weaponId: 'pistol' }));
+        const r1 = await fire();
+        assert.strictEqual(r1.result.ok, true, JSON.stringify(r1.result));
+        const hpAfter = pred.hp;
+        const r2 = await fire(); // retry same seq
+        assert.strictEqual(r2.result.duplicate, true);
+        assert.strictEqual(pred.hp, hpAfter, 'no double damage on retry');
+        // forged fields rejected
+        const forged = await room.enqueue(() => manager.applyCombat(room, a,
+          { type: 'fire', shotSeq: 2, weaponId: 'pistol', damage: 999 }));
+        assert.strictEqual(forged.result.reason, 'forged-field');
+        // restart: new manager over same store replays log, seq kept
+        const manager2 = new RoomManager(store);
+        const room2 = manager2.rooms.get(room.code);
+        assert.strictEqual(room2.world.players[a.id].lastShotSeq, 1);
+        assert.strictEqual(room2.safePaused, null);
+        store.close();
+        ok('rooms: fire logged once, retry duplicate, forged rejected, restart keeps seq');
+    }
+  }
+  {
+    // death + safe-paused server gates, zero side effects
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const { manager, room, a } = playingRoom(store);
+    room.world.players[a.id].dead = true;
+    room.world.players[a.id].hp = 0;
+    const pos0 = { ...a.pos }; const moveAt = a.lastMoveAt;
+    let r = Scene.applyMove(room, a, { dx: 1, dy: 0 }, Date.now() + 1000);
+    assert.strictEqual(r.reason, 'player-dead');
+    assert.deepStrictEqual({ ...a.pos }, pos0);
+    assert.strictEqual(a.lastMoveAt, moveAt);
+    r = Scene.applyInteract(manager, room, a, { facilityId: 'solar' });
+    assert.strictEqual(r.reason, 'player-dead');
+    const fireR = manager.applyCombat(room, a,
+      { type: 'fire', shotSeq: 1, weaponId: 'pistol' });
+    assert.strictEqual(fireR.result.reason, 'player-dead');
+    assert.strictEqual(room.world.players[a.id].lastShotSeq, 0);
+    // missing world player = safe reject (not default alive)
+    delete room.world.players[a.id];
+    assert.strictEqual(Scene.applyMove(room, a, { dx: 1, dy: 0 }).reason,
+      'no-world-player');
+    // safe-paused blocks everything, status untouched
+    room.world.players[a.id] = World.newPlayerState();
+    manager._enterSafePaused(room, { failureType: 'crc',
+      corruptEventSeq: 5, snapshotBoundary: 4 });
+    assert.strictEqual(room.status, 'playing');
+    assert.strictEqual(Scene.applyMove(room, a, { dx: 1, dy: 0 }).reason,
+      'log-corrupt-safe-pause');
+    assert.strictEqual(manager.applyCombat(room, a,
+      { type: 'fire', shotSeq: 1, weaponId: 'pistol' }).result.reason,
+      'log-corrupt-safe-pause');
+    assert.strictEqual(manager._worldTickRoom(room, 0.1, Date.now()), null,
+      'tick frozen while safe-paused');
+    // persisted across restart, reconnect does not clear it
+    const manager2 = new RoomManager(store);
+    assert.ok(manager2.rooms.get(room.code).safePaused,
+      'safePaused survives restart');
+    store.close();
+    ok('gates: dead/missing/safe-paused reject move+interact+fire, no side effects');
+  }
+  {
+    // serial queue: worldTickAll enqueues only, no sync mutation
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'));
+    const { manager, room } = playingRoom(store);
+    const tick0 = room.world.tick;
+    const jobs = manager.worldTickAll(0.1, Date.now());
+    assert.strictEqual(room.world.tick, tick0, 'no mutation outside queue');
+    await Promise.all(jobs);
+    assert.strictEqual(room.world.tick, tick0 + 1);
+    // coalescing: many enqueue calls while queued -> one tick
+    const jobs2 = [];
+    for (let i = 0; i < 5; i++) jobs2.push(...manager.enqueueWorldTicks(0.1));
+    await Promise.all(jobs2);
+    assert.strictEqual(room.world.tick, tick0 + 2, 'ticks coalesced');
+    store.close();
+    ok('serial queue: timer enqueues only, ticks coalesce');
   }
 
   console.log('\n' + passed + ' checks passed (coop-1.4b)');

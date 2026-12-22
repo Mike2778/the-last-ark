@@ -24,6 +24,8 @@ const STATIC = {
   '/scene.js': ['coop/scene.js', 'text/javascript; charset=utf-8'],
   '/world-map.js': ['server/world-map.js', 'text/javascript; charset=utf-8'],
   '/world-render.js': ['coop/world-render.js', 'text/javascript; charset=utf-8'],
+  '/world-balance.js': ['server/world-balance.js', 'text/javascript; charset=utf-8'],
+  '/combat-input.js': ['coop/combat-input.js', 'text/javascript; charset=utf-8'],
   '/healthz': null,
 };
 
@@ -162,6 +164,7 @@ function createServer(opts) {
       // Separate budgets: high-frequency move intents must not starve
       // interact/action messages sharing the same connection.
       let moveCount = 0, otherCount = 0, windowStart = Date.now();
+      let fireTimes = [], switchTimes = []; // 1.4-B budgets (plan §8)
 
       // A session is current only while this socket is the one bound
       // to the player. Reconnect replaces the binding BEFORE the old
@@ -200,7 +203,17 @@ function createServer(opts) {
         if (now - windowStart > 10000) {
           windowStart = now; moveCount = 0; otherCount = 0;
         }
-        if (m.type === 'move' ? ++moveCount > 600 : ++otherCount > 100) {
+        if (m.type === 'fire' || m.type === 'switchTarget' ||
+            m.type === 'switchWeapon') {
+          const times = m.type === 'fire' ? fireTimes : switchTimes;
+          const limit = m.type === 'fire' ? 20 : 5;
+          while (times.length && now - times[0] > 1000) times.shift();
+          if (times.length >= limit) {
+            return send(conn, { type: 'error', error: 'rate-limited' });
+          }
+          times.push(now);
+        } else if (m.type === 'move' ? ++moveCount > 600
+            : ++otherCount > 100) {
           return send(conn, { type: 'error', error: 'rate-limited' });
         }
         if (m.type === 'create') {
@@ -258,6 +271,24 @@ function createServer(opts) {
             const result = Scene.applyInteract(manager, room, player, m);
             send(conn, { type: 'interactResult', result });
             broadcast(room);
+          });
+          return;
+        }
+        if (m.type === 'fire' || m.type === 'switchTarget' ||
+            m.type === 'switchWeapon') {
+          room.enqueue(() => {
+            if (!isCurrent()) {
+              return send(conn, { type: 'error', error: 'superseded' });
+            }
+            const { result, deltaEvents } =
+              manager.applyCombat(room, player, m);
+            send(conn, { type: m.type + 'Result', result });
+            const delta = room.worldDeltaMessage(deltaEvents || []);
+            if (delta) {
+              const text = JSON.stringify(delta);
+              for (const c of room.conns.values()) c.send(text);
+            }
+            if (room.safePaused) broadcast(room);
           });
           return;
         }
@@ -319,12 +350,14 @@ function createServer(opts) {
   // seq/baseSeq for gap detection; never the full world state.
   // Persistence handled inside worldTickAll (critical/15s snapshot).
   const worldTimer = setInterval(() => {
-    for (const { room, events } of manager.worldTickAll(0.1)) {
+    // Plan §7: timer only enqueues per-room tick tasks; broadcast
+    // happens in the queue callback after event-log commit.
+    manager.enqueueWorldTicks(0.1, Date.now(), ({ room, events }) => {
       const delta = room.worldDeltaMessage(events);
-      if (!delta) continue; // nothing changed, nothing to send
+      if (!delta) return;
       const msg = JSON.stringify(delta);
       for (const conn of room.conns.values()) conn.send(msg);
-    }
+    });
   }, 100);
   const sweepTimer = setInterval(() => {
     manager.sweepExpired();

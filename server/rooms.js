@@ -22,6 +22,7 @@ const crypto = require('node:crypto');
 const Core = require('../src/game-core.js');
 const Scene = require('./scene.js');
 const World = require('./world-core.js');
+const Combat = require('./combat.js');
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 const CODE_LEN = 8; // 31^8 ≈ 8.5e11, plus join rate-limiting in server.js
@@ -60,6 +61,18 @@ class Room {
     // Demo 1.4-A world skeleton (§4.7: legacy rooms keep identity,
     // world resets with notice; incremental resources never convert)
     this.world = World.loadWorld(saved && saved.world);
+    // Demo 1.4-B safe-paused (plan §6.3 P0-4): independent marker,
+    // persisted; malformed non-null value = pause (never run sick).
+    if (saved && saved.safePaused == null) this.safePaused = null;
+    else if (saved && saved.safePaused &&
+        saved.safePaused.reason === 'log-corrupt') {
+      this.safePaused = saved.safePaused;
+    } else if (saved && 'safePaused' in saved) {
+      this.safePaused = { reason: 'log-corrupt', detectedAt: Date.now(),
+        corruptEventSeq: null, failureType: 'bad-safe-paused-state',
+        snapshotBoundary: this.world.lastAppliedEventSeq };
+    } else this.safePaused = null;
+    this.tickQueued = false;
     this.players.forEach((p) => World.ensurePlayer(this.world, p.id));
     this.lastWorldSnapshotAt = 0;
     // §4.2 world broadcast sync (runtime only, never serialized):
@@ -81,12 +94,14 @@ class Room {
         pos: { x: p.pos.x, y: p.pos.y, dir: p.pos.dir },
       })),
       game: this.game, world: this.world, seq: this.seq,
+      safePaused: this.safePaused,
       processed: Array.from(this.processed.entries()).slice(-ACTION_ID_KEEP),
     };
   }
   publicState() {
     return {
       code: this.code, status: this.status, seq: this.seq,
+      safePaused: this.safePaused,
       players: this.players.map((p, i) => ({
         id: p.id, nickname: p.nickname, ready: p.ready, online: !!p.online,
         slot: i, x: p.pos.x, y: p.pos.y, dir: p.pos.dir, moving: !!p.pos.moving,
@@ -110,7 +125,8 @@ class Room {
     const world = World.publicWorld(this.world);
     if (!this.lastWorldPublic) this.lastWorldPublic = world;
     return { type: 'world', full: true, reason: reason || 'join',
-      seq: this.worldBroadcastSeq, world, events: [] };
+      seq: this.worldBroadcastSeq, world, events: [],
+      safePaused: this.safePaused };
   }
   /* Per-tick incremental world message (§4.2 default): only fields
      changed since the last broadcast, with seq/baseSeq so clients
@@ -222,9 +238,78 @@ class RoomManager {
     this.ttlMs = (opts && opts.ttlMs) || 24 * 3600 * 1000;
     for (const row of store.loadAll()) {
       if (row.data && row.data.status !== 'closed') {
-        this.rooms.set(row.code, new Room(row.code, row.data));
+        const room = new Room(row.code, row.data);
+        this.rooms.set(row.code, room);
+        this._restoreEventLog(room);
       }
     }
+  }
+  /* Restart recovery (plan §6.3): validate log, replay events after
+     the snapshot boundary idempotently; corruption -> safePaused. */
+  _restoreEventLog(room) {
+    if (!this.store.loadEvents) return;
+    const boundary = room.world.lastAppliedEventSeq || 0;
+    const { events, corrupt } = this.store.loadEvents(room.code, boundary);
+    if (corrupt) { this._enterSafePaused(room, corrupt, false); return; }
+    for (const ev of events) this._applyLoggedEvent(room, ev);
+    if (events.length) {
+      room.world.eventSeq = Math.max(room.world.eventSeq,
+        events[events.length - 1].eventSeq);
+    }
+  }
+  _applyLoggedEvent(room, ev) {
+    const w = room.world;
+    if (ev.type === 'shot') Combat.applyShotEvent(w, ev);
+    else if (ev.type === 'playerDead') {
+      const wp = w.players[ev.playerId];
+      if (wp && !wp.dead) {
+        wp.hp = 0; wp.dead = true; wp.deadTick = ev.deadTick;
+        wp.lockEnemyId = null;
+      }
+    } else if (ev.type === 'discovered') {
+      if (!w.discovered[ev.pointId]) {
+        w.discovered[ev.pointId] = { by: ev.by, tick: w.tick };
+      }
+    } else if (ev.type === 'checkpoint') {
+      w.checkpoints[ev.pointId] = true;
+      if (w.players[ev.by]) w.players[ev.by].checkpointId = ev.pointId;
+    }
+  }
+  _enterSafePaused(room, info, persistNow) {
+    room.safePaused = { reason: 'log-corrupt', detectedAt: Date.now(),
+      corruptEventSeq: info.corruptEventSeq != null
+        ? info.corruptEventSeq : null,
+      failureType: info.failureType || 'unknown',
+      snapshotBoundary: info.snapshotBoundary != null
+        ? info.snapshotBoundary : room.world.lastAppliedEventSeq };
+    room.world.notice = '事件日志损坏，房间已安全暂停，等待人工恢复';
+    if (persistNow !== false) {
+      try { this.persist(room); } catch (e) { /* keep marker in memory */ }
+    }
+  }
+  /* Manual recovery (plan §6.3): operator repairs/replaces the log,
+     then this re-validates + replays inside the serial queue and
+     only then clears safePaused. Returns a promise of {ok,...};
+     caller broadcasts the full resync on success. */
+  recoverSafePaused(room) {
+    return room.enqueue(() => {
+      const boundary = room.world.lastAppliedEventSeq || 0;
+      const { events, corrupt } = this.store.loadEvents(room.code, boundary);
+      if (corrupt) {
+        this._enterSafePaused(room, corrupt);
+        return { ok: false, reason: 'still-corrupt', corrupt };
+      }
+      for (const ev of events) this._applyLoggedEvent(room, ev);
+      if (events.length) {
+        room.world.eventSeq = Math.max(room.world.eventSeq,
+          events[events.length - 1].eventSeq);
+      }
+      room.safePaused = null;
+      room.world.notice = null;
+      room.lastWorldPublic = null;
+      this.persist(room);
+      return { ok: true, resync: room.worldFullMessage('recover') };
+    });
   }
   persist(room) { this.store.upsert(room.code, room.serialize()); }
   createRoom(nickname) {
@@ -278,6 +363,10 @@ class RoomManager {
     if (room.processed.has(actionId)) { // legacy record, player unknown
       return { result: room.processed.get(actionId), duplicate: true };
     }
+    if (room.safePaused) {
+      return { result: { ok: false, reason: 'log-corrupt-safe-pause' },
+        duplicate: false };
+    }
     // Transient states: reject without consuming the actionId, so a
     // retry after reconnect/resume can still settle exactly once.
     if (room.status !== 'playing') {
@@ -314,29 +403,121 @@ class RoomManager {
     }
     return changed;
   }
-  /* Demo 1.4-A world tick at 10Hz (server timer). Advances only
-     while playing + both online (disconnect freezes the world).
-     Returns rooms whose world changed (for incremental broadcast)
-     plus critical events; persists ONLY on critical events
-     (discovery/checkpoint) or the 15s snapshot, never per tick. */
-  worldTickAll(dtSec, now) {
-    now = now || Date.now();
-    const changed = [];
-    for (const room of this.rooms.values()) {
-      if (room.status !== 'playing' || !room.bothOnline()) continue;
-      const events = World.tick(room.world, dtSec,
-        room.players.map((p) => ({ id: p.id, x: p.pos.x, y: p.pos.y,
-          online: !!p.online })));
-      let persisted = false;
-      if (events.length) { this.persist(room); persisted = true; }
-      if (now - room.lastWorldSnapshotAt >= World.SNAPSHOT_INTERVAL_MS) {
-        room.lastWorldSnapshotAt = now;
-        World.snapshot(room.world); // seq + boundary, same instant
-        if (!persisted) this.persist(room);
+  /* Demo 1.4-B combat intents. MUST be called inside room.enqueue
+     (server does); settlement + log append + broadcast ordering are
+     serialised by that queue (plan §7). */
+  applyCombat(room, player, msg) {
+    const type = msg && msg.type;
+    const allowed = { fire: ['type', 'shotSeq', 'weaponId'],
+      switchTarget: ['type'], switchWeapon: ['type', 'weaponId'] }[type];
+    if (!allowed) return { result: { ok: false, reason: 'unknown-type' } };
+    for (const k of Object.keys(msg)) {
+      if (!allowed.includes(k)) {
+        return { result: { ok: false, reason: 'forged-field', field: k } };
       }
-      changed.push({ room, events });
     }
-    return changed;
+    const gate = Combat.entryGate(room, player.id);
+    if (gate) return { result: { ok: false, reason: gate,
+      lastShotSeq: room.world.players[player.id]
+        ? room.world.players[player.id].lastShotSeq : 0 } };
+    if (room.status !== 'playing') {
+      return { result: { ok: false, reason: 'not-playing',
+        status: room.status } };
+    }
+    if (!room.bothOnline()) {
+      return { result: { ok: false, reason: 'partner-offline' } };
+    }
+    const pos = { id: player.id, x: player.pos.x, y: player.pos.y,
+      online: true };
+    if (type === 'switchTarget') {
+      const r = Combat.switchTarget(room.world, player.id, pos);
+      return { result: r, deltaEvents: [] };
+    }
+    if (type === 'switchWeapon') {
+      const r = Combat.switchWeapon(room.world, player.id, msg.weaponId, pos);
+      if (r.ok) this.persist(room);
+      return { result: r, deltaEvents: [] };
+    }
+    // fire: settle on a backup so a failed log commit rolls the
+    // whole atomic settlement back, unconfirmed (plan §6.3).
+    const backup = JSON.parse(JSON.stringify(room.world));
+    const r = Combat.settleFire(room.world, player.id, msg, pos,
+      () => World.rngNext(room.world));
+    if (!r.ok || r.duplicate) {
+      if (!r.ok) room.world = backup; // validation had no side effects
+      return { result: r, deltaEvents: [] };
+    }
+    try {
+      this.store.appendEvent(room.code, r.event);
+    } catch (e) {
+      room.world = backup;
+      if (e.code === 'LOG_CORRUPT') {
+        this._enterSafePaused(room, e.info);
+        return { result: { ok: false, reason: 'log-corrupt-safe-pause',
+          lastShotSeq: room.world.players[player.id].lastShotSeq },
+          deltaEvents: [] };
+      }
+      return { result: { ok: false, reason: 'log-write-failed',
+        lastShotSeq: room.world.players[player.id].lastShotSeq },
+        deltaEvents: [] };
+    }
+    this.persist(room);
+    return { result: r, deltaEvents: [r.event] };
+  }
+  /* One room world tick. Runs ONLY inside the room serial queue. */
+  _worldTickRoom(room, dtSec, now) {
+    if (room.safePaused) return null;
+    if (room.status !== 'playing' || !room.bothOnline()) return null;
+    const backup = JSON.parse(JSON.stringify(room.world));
+    const positions = room.players.map((p) => ({ id: p.id,
+      x: p.pos.x, y: p.pos.y, online: !!p.online }));
+    const events = World.tick(room.world, dtSec, positions);
+    const critical = events.filter((e) => Number.isInteger(e.eventSeq));
+    try {
+      for (const ev of critical) this.store.appendEvent(room.code, ev);
+    } catch (e) {
+      room.world = backup;
+      if (e.code === 'LOG_CORRUPT') this._enterSafePaused(room, e.info);
+      return { room, events: [], safePaused: room.safePaused };
+    }
+    let persisted = false;
+    if (critical.length) { this.persist(room); persisted = true; }
+    if (now - room.lastWorldSnapshotAt >= World.SNAPSHOT_INTERVAL_MS) {
+      room.lastWorldSnapshotAt = now;
+      World.snapshot(room.world);
+      this.persist(room);
+      persisted = true;
+      try {
+        this.store.truncateEvents(room.code,
+          room.world.lastAppliedEventSeq);
+      } catch (e) { /* archive retry next snapshot */ }
+    }
+    void persisted;
+    return { room, events };
+  }
+  /* Enqueue one tick per room (plan §7): the timer never touches
+     world directly; queued ticks coalesce per room. onDone(result)
+     runs after log commit, inside/after the queue task, so delta
+     broadcast never precedes persistence. */
+  enqueueWorldTicks(dtSec, now, onDone) {
+    now = now || Date.now();
+    const jobs = [];
+    for (const room of this.rooms.values()) {
+      if (room.tickQueued) continue;
+      room.tickQueued = true;
+      const job = room.enqueue(() => {
+        room.tickQueued = false;
+        const result = this._worldTickRoom(room, dtSec, now);
+        if (result && onDone) onDone(result);
+        return result;
+      });
+      jobs.push(job);
+    }
+    return jobs;
+  }
+  /* Back-compat name: now enqueue-only, mutates nothing synchronously. */
+  worldTickAll(dtSec, now, onDone) {
+    return this.enqueueWorldTicks(dtSec, now, onDone);
   }
   closeRoom(room) {
     room.status = 'closed';
