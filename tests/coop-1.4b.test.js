@@ -875,6 +875,62 @@ async function main() {
     ok('P1-1 tick commit-unconfirmed: world kept, safe-paused, restart consistent');
   }
 
+
+  {
+    // P1-2 (4th review): duplicate detection compares the FULL
+    // payload on both backends. Same eventSeq+type with different
+    // payload, and same (playerId,shotSeq) with different payload,
+    // are LOG_CORRUPT conflicts; a conflicting batch writes nothing.
+    for (const forceJson of [false, true]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+      const store = openStore(path.join(dir, 'rooms.db'), { forceJson });
+      const kind = store.kind;
+      store.appendEvents('D1', [
+        { eventSeq: 1, type: 'discovered', pointId: 'A' },
+        { eventSeq: 2, type: 'shot', playerId: 'a', shotSeq: 1,
+          damage: 12, targetId: 'e1' }]);
+      // Exact re-append (key order aside) is an idempotent duplicate.
+      store.appendEvent('D1',
+        { type: 'discovered', pointId: 'A', eventSeq: 1 });
+      store.appendEvent('D1', { eventSeq: 2, type: 'shot',
+        targetId: 'e1', damage: 12, shotSeq: 1, playerId: 'a' });
+      // Same seq + same type, different payload -> conflict.
+      assert.throws(() => store.appendEvent('D1',
+        { eventSeq: 1, type: 'discovered', pointId: 'B' }),
+        (e) => e.code === 'LOG_CORRUPT' &&
+          e.info.failureType === 'duplicate-conflict', kind);
+      // Same shot identity, different payload -> conflict.
+      assert.throws(() => store.appendEvent('D1',
+        { eventSeq: 3, type: 'shot', playerId: 'a', shotSeq: 1,
+          damage: 99, targetId: 'e1' }),
+        (e) => e.code === 'LOG_CORRUPT', kind);
+      // Conflicting batch: first event is new, second conflicts by
+      // shot identity -> neither may land.
+      assert.throws(() => store.appendEvents('D1', [
+        { eventSeq: 3, type: 'discovered', pointId: 'y' },
+        { eventSeq: 4, type: 'shot', playerId: 'a', shotSeq: 1,
+          damage: 99, targetId: 'e2' }]),
+        (e) => e.code === 'LOG_CORRUPT', kind);
+      // Conflicting batch by seq: conflict first, new event second.
+      assert.throws(() => store.appendEvents('D1', [
+        { eventSeq: 2, type: 'shot', playerId: 'a', shotSeq: 1,
+          damage: 99, targetId: 'e1' },
+        { eventSeq: 3, type: 'discovered', pointId: 'y' }]),
+        (e) => e.code === 'LOG_CORRUPT', kind);
+      assert.deepStrictEqual(
+        store.loadEvents('D1', 0).events.map((e) => e.eventSeq), [1, 2],
+        kind + ' conflict batches left no partial events');
+      // Healthy append still works after conflicts.
+      store.appendEvent('D1', { eventSeq: 3, type: 'discovered', pointId: 'y' });
+      assert.deepStrictEqual(
+        store.loadEvents('D1', 0).events.map((e) => e.eventSeq), [1, 2, 3],
+        kind);
+      store.close();
+      ok('P1-2 duplicate full-payload ' + kind +
+        ': same seq/type diff payload conflicts, no partial batch');
+    }
+  }
+
   console.log('\n' + passed + ' checks passed (coop-1.4b)');
 }
 main().catch((e) => { console.error(e); process.exit(1); });

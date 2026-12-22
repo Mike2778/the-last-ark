@@ -30,6 +30,20 @@ function validateSequence(events,boundary,checkBoundary=true){
     return{failureType:'seq-gap',corruptEventSeq:after[0].eventSeq,snapshotBoundary:boundary};}
   return null;}
 
+// Full-content event equality for duplicate detection: same
+// eventSeq/type is NOT enough. A re-append is a duplicate only
+// when the complete payload matches (key order aside); same seq
+// or same (playerId,shotSeq) with different payload is a
+// LOG_CORRUPT conflict on both backends.
+function stableStringify(v){
+  if(v===null||typeof v!=='object')return JSON.stringify(v);
+  if(Array.isArray(v))return '['+v.map(stableStringify).join(',')+']';
+  return '{'+Object.keys(v).sort()
+    .filter(k=>v[k]!==undefined)
+    .map(k=>JSON.stringify(k)+':'+stableStringify(v[k])).join(',')+'}';}
+function sameEvent(a,b){
+  const norm=e=>JSON.parse(JSON.stringify(e));
+  return stableStringify(norm(a))===stableStringify(norm(b));}
 function validateBatch(events){
   if(!Array.isArray(events))throw new Error('event batch must be an array');
   const shots=new Set();
@@ -103,7 +117,7 @@ function openSqlite(dbPath,loadSqlite){
         const existing=bySeq.get(code,event.eventSeq)||
           (playerId!=null&&shotSeq!=null?byShot.get(code,playerId,shotSeq):null);
         if(existing){const ev=rowToEvent(existing,0);
-          if(ev.eventSeq===event.eventSeq&&ev.type===event.type)continue;
+          if(sameEvent(ev,event))continue;
           throw new LogCorruptError({failureType:'duplicate-conflict',corruptEventSeq:event.eventSeq,snapshotBoundary:0});}
         const payloadObj=Object.assign({},event);delete payloadObj.eventSeq;delete payloadObj.type;
         const payload=JSON.stringify({type:event.type,payload:payloadObj});
@@ -230,7 +244,7 @@ function openJson(dbPath){
         const existing=events.find(e=>e.eventSeq===event.eventSeq||
           (event.playerId&&e.playerId===event.playerId&&e.shotSeq===event.shotSeq));
         if(existing){
-          if(existing.eventSeq===event.eventSeq&&existing.type===event.type)continue;
+          if(sameEvent(existing,event))continue;
           throw new LogCorruptError({failureType:'duplicate-conflict',corruptEventSeq:event.eventSeq,snapshotBoundary:0});}
         pending.push(event);}
       if(pending.length)writeAllAtomic(code,events.concat(pending));
