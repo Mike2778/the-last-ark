@@ -356,16 +356,22 @@ class RoomManager {
     if (typeof actionId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(actionId)) {
       return { result: { ok: false, reason: 'bad-action-id' }, duplicate: false };
     }
+    // Same authoritative entry gate as move/interact/combat: a dead
+    // player (or missing/invalid world state, or safe-paused room)
+    // cannot run resource/base actions through the direct `action`
+    // channel either. Rejection is transient and inert: the
+    // actionId is not recorded, room.seq does not advance and
+    // nothing is persisted.
+    const gate = Combat.entryGate(room, player && player.id);
+    if (gate) {
+      return { result: { ok: false, reason: gate }, duplicate: false };
+    }
     const key = player.id + ':' + actionId;
     if (room.processed.has(key)) {
       return { result: room.processed.get(key), duplicate: true };
     }
     if (room.processed.has(actionId)) { // legacy record, player unknown
       return { result: room.processed.get(actionId), duplicate: true };
-    }
-    if (room.safePaused) {
-      return { result: { ok: false, reason: 'log-corrupt-safe-pause' },
-        duplicate: false };
     }
     // Transient states: reject without consuming the actionId, so a
     // retry after reconnect/resume can still settle exactly once.

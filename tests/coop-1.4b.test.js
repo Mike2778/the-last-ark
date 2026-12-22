@@ -525,6 +525,48 @@ async function main() {
     ok('P0 gate: room/world/players missing or invalid reject all entries inertly');
   }
   {
+    // P1: direct `action` channel obeys the same death gate.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const { manager, room, a } = playingRoom(store);
+    room.game.resources = { scrap: 10, food: 10, data: 10 };
+    const snapshot = () => JSON.stringify({
+      processed: [...room.processed.keys()], seq: room.seq,
+      game: room.game, world: room.world });
+    const before = snapshot();
+    room.world.players[a.id].dead = true;
+    room.world.players[a.id].hp = 0;
+    const deadBefore = snapshot();
+    const storedBefore = JSON.stringify(store.loadAll());
+    let r = manager.applyAction(room, a, 'dead-act-1', 'scavenge', {});
+    assert.strictEqual(r.result.ok, false);
+    assert.strictEqual(r.result.reason, 'player-dead');
+    assert.strictEqual(r.duplicate, false);
+    assert.strictEqual(snapshot(), deadBefore,
+      'dead action: no processed/seq/game/world change');
+    assert.strictEqual(JSON.stringify(store.loadAll()), storedBefore,
+      'dead action: nothing persisted');
+    // Missing/invalid world state rejects the same way.
+    delete room.world.players[a.id];
+    const missingBefore = snapshot();
+    r = manager.applyAction(room, a, 'dead-act-2', 'scavenge', {});
+    assert.strictEqual(r.result.reason, 'no-world-player');
+    assert.strictEqual(snapshot(), missingBefore);
+    room.world.players[a.id] = {};
+    r = manager.applyAction(room, a, 'dead-act-3', 'scavenge', {});
+    assert.strictEqual(r.result.reason, 'no-world-state');
+    assert.strictEqual(room.processed.size, 0);
+    // Rejection did not consume the actionId: once alive again the
+    // same id settles (exactly once) instead of replaying a refusal.
+    room.world.players[a.id] = World.newPlayerState();
+    r = manager.applyAction(room, a, 'dead-act-1', 'scavenge', {});
+    assert.strictEqual(r.duplicate, false);
+    assert.strictEqual(room.processed.size, 1);
+    void before;
+    store.close();
+    ok('P1 action gate: dead/missing/invalid reject inertly, id not consumed');
+  }
+  {
     // serial queue: worldTickAll enqueues only, no sync mutation
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
     const store = openStore(path.join(dir, 'rooms.db'));
