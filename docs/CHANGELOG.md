@@ -24,7 +24,12 @@
   safe-pause（f66405b）；P1-2 重复事件完整 payload 比较，
   同 seq/type 或 shot 冲突 payload 不同报 LOG_CORRUPT，
   冲突批次不部分写入（b766285）
-- 测试 npm test 19 文件 233 项全绿；双窗口 14/14（390×844
+- 第四次复审修复：P1 writeAllAtomic 恢复旧日志时父目录
+  fsync 必须成功才报 committed=false；恢复后目录 fsync 失败
+  即使可见内容正确也报 LOG_COMMIT_UNCONFIRMED/committed=true，
+  rooms 保留世界并 safe-pause；双次目录 fsync 失败注入 +
+  tick/重启一致性测试
+- 测试 npm test 19 文件 235 项全绿；双窗口 14/14（390×844
   模拟，非真机）；真双手机/HTTPS-WSS 未测。详见
   docs/demo-1.4b-report.md
 

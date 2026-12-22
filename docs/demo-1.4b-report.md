@@ -77,10 +77,16 @@
 | P1-1 JSON rename 后 fsync 失败语义 | `writeAllAtomic` 区分 rename 前/后失败：rename 前抛 `committed=false`；rename 后父目录 fsync 失败时先恢复旧日志内容并校验可见字节一致，才抛 `committed=false`（调用方回滚内存安全）；恢复无法校验则抛 `LOG_COMMIT_UNCONFIRMED`/`committed=true`，rooms tick/fire 保留已结算世界并 safe-pause，不盲目回滚。注入测试覆盖 store 级恢复/不可恢复、tick 级恢复（内存+日志双恢复、重启不重放、不暂停）与 commit-unconfirmed（世界保留、safe-pause、重启重放一致且仍暂停） | `f66405b` |
 | P1-2 重复事件完整性校验 | SQLite/JSON `appendEvents` 重复判断改完整内容比较（稳定序列化、键序无关）：同 `eventSeq`/同 `(playerId,shotSeq)` 且 payload 完全一致才算重复；同 seq 同 type 不同 payload、shot 唯一冲突 payload 不同均抛 `LOG_CORRUPT` duplicate-conflict；冲突批次整批不写。双后端回归测试 | `b766285` |
 
+## 第四次独立代码复审修复（2026-12-22）
+
+| 项 | 修复 |
+|---|---|
+| P1 恢复旧日志的目录持久性 | `writeAllAtomic` 恢复旧日志时，父目录 fsync 成功纳入 `committed=false` 判定：恢复 rename/unlink 后目录 fsync 失败，即使当前可见内容与旧日志一致，也抛 `LOG_COMMIT_UNCONFIRMED`/`committed=true`，rooms 保留已结算世界并 safe-pause，不盲目回滚。异常注入测试：首次目录 fsync 失败、恢复 rename 成功、第二次目录 fsync 再失败，断言 `committed=true`；tick 级同场景验证世界保留、安全暂停、重启后世界与暂停均保留、不误作未提交 |
+
 ## 测试证据
 
-- 自动化：`npm test` 退出码 0，**19/19 测试文件、233 项全绿**
-  （含新增 `tests/coop-1.4b.test.js` 30 项：AI 状态机、咬击、
+- 自动化：`npm test` 退出码 0，**19/19 测试文件、235 项全绿**
+  （含新增 `tests/coop-1.4b.test.js` 32 项：AI 状态机、咬击、
   脱战回血、飞行体距离带/弹丸、死亡一次、迁移、开火幂等/
   跳号/冷却、击杀掉落一次、装甲弧面含角度环绕、威胁优先、
   SQLite+JSON 双后端日志损坏/边界/尾段、rooms 重启恢复、

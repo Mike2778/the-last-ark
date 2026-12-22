@@ -214,9 +214,14 @@ function openJson(dbPath){
           fsyncPath(tmp);
           fs.renameSync(tmp,f);
         }
-        try{fsyncPath(path.dirname(f));}catch(err){/* verified below */}
-        restored=oldBody==null?!fs.existsSync(f)
-          :fs.existsSync(f)&&fs.readFileSync(f,'utf8')===oldBody;
+        // Visible old content is not enough: the restore rename/
+        // unlink must also be directory-fsynced, otherwise a power
+        // loss could resurrect the new log after the caller has
+        // rolled memory back on committed=false.
+        let dirSynced=false;
+        try{fsyncPath(path.dirname(f));dirSynced=true;}catch(err){}
+        restored=dirSynced&&(oldBody==null?!fs.existsSync(f)
+          :fs.existsSync(f)&&fs.readFileSync(f,'utf8')===oldBody);
       }catch(err){restored=false;}
       try{fs.unlinkSync(tmp);}catch(err){}
       if(restored){e.committed=false;e.phase='post-rename-restored';throw e;}

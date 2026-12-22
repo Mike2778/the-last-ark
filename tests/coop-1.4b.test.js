@@ -874,6 +874,86 @@ async function main() {
     store2.close();
     ok('P1-1 tick commit-unconfirmed: world kept, safe-paused, restart consistent');
   }
+  {
+    // P1 (5th review): restore rename succeeds and visible content
+    // is the old log, but the restore parent-dir fsync ALSO fails.
+    // Visible content alone must not yield committed=false: without
+    // directory durability a power loss could resurrect the new
+    // log after the caller rolled memory back.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    store.appendEvent('R6', { eventSeq: 1, type: 'discovered', pointId: 'x' });
+    const realFsync = fs.fsyncSync;
+    let fsyncCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      // 1=new tmp, 2=dir after rename (fail), 3=restore tmp,
+      // 4=dir after restore rename (fail again).
+      if (fsyncCalls === 2 || fsyncCalls === 4) throw Object.assign(
+        new Error('injected dir fsync #' + fsyncCalls), { code: 'EIO' });
+      return realFsync(fd);
+    };
+    let err = null;
+    try {
+      store.appendEvents('R6', [
+        { eventSeq: 2, type: 'discovered', pointId: 'y' }]);
+    } catch (e) { err = e; } finally { fs.fsyncSync = realFsync; }
+    assert.strictEqual(fsyncCalls, 4);
+    assert.ok(err && err.code === 'LOG_COMMIT_UNCONFIRMED' &&
+      err.committed === true,
+      'restore dir-fsync failure must not report committed=false');
+    assert.deepStrictEqual(
+      store.loadEvents('R6', 0).events.map((e) => e.eventSeq), [1],
+      'visible content is old log, yet commit stays unconfirmed');
+    store.close();
+    const store2 = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    assert.deepStrictEqual(
+      store2.loadEvents('R6', 0).events.map((e) => e.eventSeq), [1],
+      'restart sees a coherent log, never a misreported commit');
+    store2.close();
+    ok('P1 json restore dir-fsync fail: committed=true despite old content');
+  }
+  {
+    // Rooms level, same double dir-fsync failure during tick:
+    // world is KEPT and room safe-pauses (no blind rollback), and
+    // restart keeps both the ticked world and the safe-pause.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark14b-'));
+    const store = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const { manager, room, a } = playingRoom(store);
+    const point = Map.pointById('ruin-safe-room');
+    a.pos = { x: point.x, y: point.y };
+    room.players[1].pos = { x: point.x, y: point.y };
+    store.appendEvent(room.code,
+      { eventSeq: 1, type: 'discovered', pointId: 'seed' });
+    store.truncateEvents(room.code, 1);
+    const realFsync = fs.fsyncSync;
+    let fsyncCalls = 0;
+    fs.fsyncSync = (fd) => {
+      fsyncCalls++;
+      if (fsyncCalls === 2 || fsyncCalls === 4) throw Object.assign(
+        new Error('injected tick dir fsync #' + fsyncCalls),
+        { code: 'EIO' });
+      return realFsync(fd);
+    };
+    let r;
+    try { r = manager._worldTickRoom(room, 0.1, Date.now()); }
+    finally { fs.fsyncSync = realFsync; }
+    assert.strictEqual(fsyncCalls, 4);
+    assert.deepStrictEqual(r.events, []);
+    assert.ok(room.safePaused &&
+      room.safePaused.failureType === 'commit-unconfirmed',
+      'double dir-fsync failure safe-pauses instead of rolling back');
+    assert.ok(room.world.discovered[point.id],
+      'ticked world kept when restore durability is unconfirmed');
+    store.close();
+    const store2 = openStore(path.join(dir, 'rooms.db'), { forceJson: true });
+    const room2 = new RoomManager(store2).rooms.get(room.code);
+    assert.ok(room2.world.discovered[point.id],
+      'restart keeps ticked world, not treated as uncommitted');
+    assert.ok(room2.safePaused, 'restart stays safe-paused');
+    store2.close();
+    ok('P1 tick restore dir-fsync fail: world kept, safe-paused, restart consistent');
+  }
 
 
   {
